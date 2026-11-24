@@ -58,9 +58,10 @@ MAG = 0
 # keeps the centred beam on the SightX. A step from X100k to X200k at once took the beam off the
 # SightX.
 ROWS = range(9, 25)
-# The wobble of CLA2, in DAC units each way. The value is a choice. In the rehearsal on the
-# simulated NEOARM, this wobble kept the swinging beam on the SightX at every row.
-WOBBLE_DAC = 200
+# The wobble of CLA2, in DAC units each way, about 2.3 mrad at the specimen. The NEOARM's own tilt
+# wobbler amplitude is not known, so the value is a choice. On the simulated NEOARM, 200 units
+# swung the beam by less than a pixel at X500k with the hidden balance error (2026-11-24).
+WOBBLE_DAC = 2000
 # The script waits after each change before a frame, after a change of the selector, and after a
 # change between MAG and DIFF. The first two waits are choices. No measurement gives the first wait.
 # Requirement R15 gives the third wait.

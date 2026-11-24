@@ -6,6 +6,9 @@ DRAFT for David to edit. Rules here load in every session.
 
 - Before writing or editing any `.py` file or notebook, follow the `readable-python` skill
   (`.claude/skills/readable-python/SKILL.md`).
+- Before writing any prose (chat replies, notebook markdown, comments, docstrings, READMEs,
+  `design/` documents, commit messages), follow the `clear-writing` skill
+  (`.claude/skills/clear-writing/SKILL.md`).
 - Before writing or editing any code that models optics, follow the `temgym` skill
   (`.claude/skills/temgym/SKILL.md`): TemGym components and tracing functions only, and stop
   and ask when TemGym lacks what is needed.

@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format follows
 - The simulated microscope answers the PyJEM calls that jemwrap reads. `install()` registers
   `PyJEM.sightx` (and `PyJEM.offline.sightx`) with the same `Detector` calls. `detector.set_ip`,
   `EOS3.GetAlphaSelectorEx` and `Detector3.GetScreen` / `SetScreen` exist.
+- `GlaserLens`: a magnetic lens with Glaser's bell-shaped field, set by its half-width.
+  Excitation is `turns * current` and the image rotation is `Rc * NI`, as for `PolePieceLens`.
+  Its centre-to-centre ray map is Glaser's closed formula, exact at any excitation, so the lens
+  needs no integration. An optional `focusing` factor scales the focusing strength against the
+  rotation, for a field whose shape differs from the bell. The lens accepts rays and Gaussian
+  beams.
 - `PolePieceLens`: a magnetic lens with Lenz's field of two iron pole pieces, set by its gap
   and bore radius. Excitation is `turns * current` as for `ElectromagneticLens`, and the image
   rotation is the same. The lens is not thin. A fourth-order Runge-Kutta integration across

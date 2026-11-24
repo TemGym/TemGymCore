@@ -57,9 +57,10 @@ DIFF = 4
 # one row keeps the centred spot on the SightX.
 ROWS = range(6, 14)
 # The wobble of CLA1, in DAC units each way. The value is a choice. On the simulated NEOARM, CLA1
-# gives about 1.5 nm of pure shift per unit (2026-11-22). In the rehearsal, this wobble kept the
-# swinging beam on the SightX at every row.
-WOBBLE_DAC = 7
+# gives about 1.5 nm of pure shift per unit (2026-11-22), so 70 units are about 100 nm. A wobble
+# of 7 units swings the beam less than the diff focus does, and the balance error does not show
+# (2026-11-24).
+WOBBLE_DAC = 70
 # The projector deflector PLA (diffraction shift) keeps the pattern in the middle. PLA does not
 # change the illumination. Beam tilt (CLA2) would change it. After the tilt balance, CLA2 moves the
 # pattern only about 0.01 px per 20 units. PLA_TRIAL_DAC is the first trial kick of PLA. It moves

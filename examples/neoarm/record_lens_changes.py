@@ -1,22 +1,28 @@
 """Record how the projector lenses, the objective focus and the deflectors move the beam.
 
 The script needs no specimen. It goes through every MAG row from X8000 to X500k and every DIFF
-camera length from 8 cm to 2 m. At each row it brings IL1, IL2, IL3 and PL1 to the row's values from
-below. It centres the beam with CLA1 (MAG) or the projector deflector PLA (DIFF), and it keeps that
-value for the next row.
-In MAG it then sets CL3 so that the beam has an rms radius of 20 to 60 px. It kicks the beam with
-CLA1 (MAG) or CLA2 (DIFF) along +x, -x, +y and -y. Before each set of kicks it centres the beam
-again. The beam can be off the SightX at a new row or before a centring. Then the script looks for
-the beam, as an operator would. It walks the centring deflector out on a spiral. When a trial kick
-loses the beam, the script tries the kick the other way. For a y trial, it then also tries a smaller
-kick. If none of this finds the beam, the script stops and sets the microscope back. The table keeps
-a kicked or sizing frame that loses the beam, with no centre. At some rows, the script does the same
-with one projector lens moved up or down. It also does the same with several lenses moved at once.
-It does the same with the objective's fine focus OLf moved up or down, at some rows far. At
-MAG 40k, it does the same at each spot size. There it also kicks SpotA where SpotA moves the beam.
-At a few rows, it brings each of CL1, CL3, IL1, IL2, IL3 and PL1 to the row's value from above,
-one at a time. Then it kicks the beam
-again. The jump between the two approaches shows each lens's lag.
+camera length from 8 cm to 2 m. At each row it does these steps:
+
+1. It brings IL1, IL2, IL3 and PL1 to the row's values from below.
+2. It centres the beam with CLA1 (MAG) or the projector deflector PLA (DIFF). It keeps that value
+   for the next row.
+3. In MAG, it sets CL3 so that the beam has an rms radius of 20 to 60 px.
+4. It kicks the beam with CLA1 (MAG) or CLA2 (DIFF) along +x, -x, +y and -y. Before each set of
+   kicks, it centres the beam again.
+
+At some rows, the script repeats the kicks in other settings:
+
+- with one projector lens moved up or down, and with several projector lenses moved at once.
+- with the objective's fine focus OLf moved up or down, and farther at three DIFF rows.
+- at MAG X40k, at each spot size, with kicks of SpotA where SpotA moves the beam.
+- with each of CL1, CL3, IL1, IL2, IL3 and PL1 brought to the row's value from above, one at a
+  time. The jump between the two approaches shows the lag of each lens.
+
+The beam can be off the SightX at a new row or before a centring. Then the script searches for the
+beam, as an operator would. It walks the centring deflector out on a spiral. When a trial kick
+loses the beam, the script kicks the other way. For a y trial, it then also uses a smaller kick.
+If none of this finds the beam, the script stops and sets the microscope back. The table keeps a
+kicked or sizing frame that loses the beam, with no centre.
 
 The script changes the function mode (MAG and DIFF only), the selector and the spot size. It also
 changes CL1, CL3, OLf, IL1, IL2, IL3, PL1, CLA1, CLA2, PLA and SpotA. It saves each frame to its own
@@ -24,7 +30,7 @@ changes CL1, CL3, OLf, IL1, IL2, IL3, PL1, CLA1, CLA2, PLA and SpotA. It saves e
 output/record_lens_changes/<time>/. A line holds what the script did and every lens and deflector
 value that the microscope had. For a kicked frame, the columns of the kicked deflector hold its
 value before the kick, and kick_x and kick_y hold the kick. At the end, also after an error or
-Ctrl-C, it sets every value that a script may change back to its value at the start.
+Ctrl-C, it sets every value in CHANGES back to its value at the start.
 
 Each function mode recalls its own last row. The snapshot for the restore holds the row of the
 start mode only. So the script records the other mode first, reads that mode's row when it
@@ -58,19 +64,19 @@ if SIMULATED:
 from PyJEM import TEM3, detector, sightx  # noqa: E402
 
 from jemwrap import MicroscopeMonitor, PyJEMAdapter  # noqa: E402
-from microscope_functions import (  # noqa: E402
-    APPROACH_DAC,
-    check_binning,
-    enter_mode,
-    find_beam,
-    leave_mode,
-)
 from jemwrap.control import (  # noqa: E402
     read_value,
     restore,
     set_value,
     settable_snapshot,
     take_frame,
+)
+from microscope_functions import (  # noqa: E402
+    APPROACH_DAC,
+    check_binning,
+    enter_mode,
+    find_beam,
+    leave_mode,
 )
 
 adapter = PyJEMAdapter(
@@ -105,11 +111,14 @@ COMBINED_CHANGES_DAC = ({"IL1": 1000, "IL3": -1000}, {"IL2": -1000, "IL3": 1000,
 # 5 um of focus. At X200k the rehearsal moved the beam 135 px for 3000 units.
 FOCUS_ROWS = {MAG: (9, 13, 17), DIFF: (4, 7, 11)}
 FOCUS_STEPS_DAC = (-3000, -1000, 1000, 3000)
-# The wide focus series lets the fit see the objective's focal length (example E25, the principal,
-# 2026-11-23). Within 3000 units, a focal length 20 % off moves no prediction by more than 1 px.
+# The wide focus series makes the predictions depend on the objective's focal length (example
+# E25, the principal, 2026-11-23). Within 3000 units, a focal length 20 % off moves no prediction
+# by more than 1 px.
 # At 9000 units it moves one by 28 px. The wide steps go only where the beam stays on the SightX,
 # the DIFF rows. In MAG the beam left it or grew too large to centre, at X15k from 6000 units
-# (2026-11-23). The values are choices.
+# (2026-11-23). The values are choices. The first version sets the objective lens aside, and its
+# fit leaves out the focus series (the principal, 2026-11-24). The recording keeps these frames for
+# the work on the objective lens.
 WIDE_FOCUS_ROWS = {MAG: (), DIFF: (4, 7, 11)}
 WIDE_FOCUS_STEPS_DAC = (-9000, -6000, 6000, 9000)
 # The spot sizes recorded at X40k, as PyJEM's indices (spot sizes 1 to 5).
@@ -135,9 +144,9 @@ LARGEST_KICK_DAC = 12000
 # out from its value on a square spiral of SEARCH_RINGS rings, with a frame at each point. It stops
 # when a frame shows the whole beam. Each step moves the beam about SEARCH_STEP_PX. The script
 # calculates the step from the deflector's strength at the row before. It scales this strength by
-# the change of the magnification or camera length. With steps of a
-# third of the frame, a beam of rms radius 60 px is wholly in the frame at one of the points. Six
-# rings reach about 1000 px, two frames, in at most 168 frames. The step and the rings are choices.
+# the change of the magnification or camera length. With steps of a third of the frame, a beam of
+# rms radius 60 px is wholly in the frame at one of the points. Six rings reach about 1000 px, two
+# frames, in at most 168 frames. The step and the rings are choices.
 SEARCH_STEP_PX = 160
 SEARCH_RINGS = 6
 # The script centres the beam with CLA1 (MAG) or PLA (DIFF) where it is farther from the middle
@@ -299,13 +308,13 @@ def size_beam(monitor, setting, deflector, px_per_dac):
 
 
 def search_for_beam(monitor, setting, role, deflector, px_per_dac):
-    """Take a frame and, if it has no light, walk ``deflector`` on a spiral until one has a beam.
+    """Take a frame and, if it has no whole beam, walk ``deflector`` on a spiral until one has.
 
     ``px_per_dac`` is an estimate of how far one DAC unit of ``deflector`` moves the beam. The first
     frame has ``role``, and the frames of the spiral have the role "search". The deflector stays
     where the function found the beam. The function returns the beam as find_beam does. The result
-    is a whole beam, or a beam too large to measure, which no search would help. If no frame has
-    light, it sets the deflector back and stops the script.
+    is a whole beam, or a beam too large to measure, which no search would help. If no frame has a
+    beam, it sets the deflector back and stops the script.
     """
     state = read_state(monitor)
     x0, y0 = state[f"{deflector}_x"], state[f"{deflector}_y"]
@@ -394,8 +403,8 @@ def measure_response(monitor, state, setting, deflector):
 def centre_beam(monitor, setting, deflector, response):
     """Move ``deflector`` in one step, from ``response``, so that the beam goes to the middle.
 
-    A beam off the SightX is first looked for with search_for_beam. A beam too large to measure is
-    left where it is.
+    If the beam is off the SightX, search_for_beam finds it first. The function leaves a beam that
+    is too large to measure where it is.
     """
     px_per_dac = np.mean(np.hypot(*response))
     centre_px = np.array(search_for_beam(monitor, setting, "centring", deflector, px_per_dac)[:2])
@@ -473,9 +482,9 @@ table.writeheader()
 other_mode_values = None
 try:
     for mode in (other_mode, start_mode):
-        # The kicked deflector: the beam shift in MAG, the beam tilt in DIFF. The centring
-        # deflector: the beam shift in MAG, the projector deflector PLA in DIFF, which moves a
-        # diffraction pattern without changing the illumination.
+        # The script kicks the beam shift CLA1 in MAG and the beam tilt CLA2 in DIFF. It centres
+        # with CLA1 in MAG and with the projector deflector PLA in DIFF. PLA moves a diffraction
+        # pattern without a change of the illumination.
         deflector = "CLA1" if mode == MAG else "CLA2"
         centring = "CLA1" if mode == MAG else "PLA"
         if mode == other_mode:
@@ -587,7 +596,7 @@ finally:
     try:
         leave_mode(monitor, other_mode, other_mode_values)
     finally:
-        print("every value that a script may change -> its value at the start")
+        print("every value in CHANGES -> its value at the start")
         restore(monitor, start)
         table_file.close()
 

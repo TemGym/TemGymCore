@@ -1,9 +1,10 @@
 """A simulated NEOARM with the model of neoarm_model.ipynb behind PyJEM's names.
 
-The hidden optics are the column of notebook 1. They hold the condenser of condenser.json and the
-projector of projector_lenses.json, as PolePieceLens components. The console's own tables of
-2026-11-17 drive it, so selecting a magnification or a spot size sets the lenses as the real console
-does. The spot table is that of alpha 1, the alpha of the condenser fit. The SightX is the camera.
+The hidden optics are the column of notebook 1. They hold the condenser of hidden_condenser.json
+and the projector of projector_lenses.json, as PolePieceLens components. The console's own tables
+of 2026-11-17 drive it, so selecting a magnification or a spot size sets the lenses as the real
+console does. The spot table is that of alpha 1, the alpha of the condenser fit. The SightX is the
+camera.
 
 A script calls install_simulated_neoarm() once, before it imports PyJEM. After that, `import PyJEM`
 finds this microscope, so the rest of the script is the same as at the real microscope:
@@ -68,7 +69,11 @@ CONSOLE = json.loads(
     (HERE.parent / "microscope_inversion/recordings/2026-11-17/console_tables.json").read_text()
 )
 PROJECTOR = json.loads((HERE / "projector_lenses.json").read_text())
-CONDENSER = json.loads((HERE / "condenser.json").read_text())
+# The hidden condenser starts from its own copy of fit_condenser.py's result of 2026-11-19. The
+# HIDDEN factors below were matched to the console's spot table against these numbers. A new run
+# of fit_condenser.py changes only the model's start values (condenser.json). The hidden
+# microscope stays the same.
+CONDENSER = json.loads((HERE / "hidden_condenser.json").read_text())
 DRAWING = json.loads((HERE.parent / "virtual_neoarm/neoarm_column_diagram.json").read_text())["z_m"]
 Z = {name: z / DRAWING["Screen"] for name, z in DRAWING.items()}
 
@@ -174,9 +179,13 @@ HIDDEN = dict(
     # and with it the pivot point, but not the kick. At the console's ShifBal and TiltBal the
     # pivots are nearly right (CONSOLE_SHARE, below). The share changes by balance_per_dac per DAC
     # unit of ShifBal or TiltBal. The scale is a choice, since no source gives JEOL's. One unit
-    # moves a pivot by 3.5 um.
+    # moves a pivot by 0.01 of the coils' spacing of 0.0173 L, about 124 um. The prefield
+    # demagnifies the coils' space strongly. With a scale 50 times smaller, the hidden errors moved
+    # the beam by less than a pixel at every row. With this scale, the hidden TiltBal
+    # error swings the beam about 25 px at X500k under a tilt wobble of 2000 units. The hidden
+    # ShifBal error swings it about 26 px at 80 cm under a shift wobble of 70 units (2026-11-24).
     cla_coils_z=(DEFLECTOR_Z["CLA1"], DEFLECTOR_Z["CLA2"] + 0.001),
-    balance_per_dac=2e-4,
+    balance_per_dac=1e-2,
     # How far the console's ShifBal and TiltBal are from the pivot points (DAC units). Choices.
     pivot_error_dac={"ShifBal": (-300, 200), "TiltBal": (600, -400)},
     sightx_centre_m=(1.5e-3, -1.0e-3),

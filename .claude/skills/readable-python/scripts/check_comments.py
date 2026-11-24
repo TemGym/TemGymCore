@@ -1,8 +1,10 @@
-"""Check the comments, docstrings and markdown cells of Python files and notebooks.
+"""Check the prose of Python files, notebooks and Markdown or text files.
 
-The script collects the prose of each file and gives the prose to the Simplified Technical
-English linter (`ste_lint.py`, from github.com/danyuchn/asd-ste100-skill, MIT licence).
-The script adds the rules of the readable-python skill that the linter does not have.
+The script collects the prose of each file: the comments, docstrings and markdown cells of
+Python files and notebooks, and every line outside code blocks of a .md or .txt file. It gives
+the prose to the Simplified Technical English linter (`ste_lint.py`, from
+github.com/danyuchn/asd-ste100-skill, MIT licence). The script adds the rules of the
+readable-python and clear-writing skills that the linter does not have.
 
 Usage:
     python check_comments.py FILE [FILE ...]
@@ -30,6 +32,32 @@ OWN_RULES = [
         r"\b(changed from|now uses?|new version|as discussed|no longer|previously|was:)\b", re.I)),
     ("colon-joins-statements", "look", re.compile(r"\w:\s+[a-z]\w*\s+\w+")),
     ("dash-joins-statements", "look", re.compile(r"\s(--|—|–)\s")),
+    # The rules below come from Clark, Martin and Mahowald (2026), "Why is AI-generated language
+    # so hard to understand?", arXiv:2610.29162 (the clear-writing skill). Each is a pattern
+    # that often marks the construction, so each is a "look".
+    # A thing as the subject of a verb of a person: "the recording sees", "E9 decides".
+    ("thing-does-what-people-do", "look", re.compile(
+        r"\b(fit|fits|model|recording|script|check|notebook|function|code|E\d+|data|test|"
+        r"docstring|routine|simulator|series|frames?|predictions?|refits?|camera|lens|beam)\s+"
+        r"(?:\w+ly\s+|cannot\s+|can\s+|does not\s+|did not\s+|never\s+)?"
+        r"(sees|see|saw|knows|know|knew|wants|want|asks|asked|promises|believes|decides|decided|"
+        r"cares|forgets|hopes|expects|likes|refuses|refused|insists|tries|bites|eats|swallows|"
+        r"hides|fights|feels|thinks|understands|remembers|learns|judges|trusts|notices)\b", re.I)),
+    # A dropped "that" before a clause: "shows it is", "so we can".
+    ("dropped-that", "look", re.compile(
+        r"\b(shows|showed|means|meant|says|said|assumes|assumed|knew|know|knows|found|finds|"
+        r"suggests|suggested|ensures|thinks|think|sure|so)\s+(it|they|we|this|there|he|she|you)"
+        r"\s+\w+", re.I)),
+    # An object relative clause without "that": "the values it changed".
+    ("relative-without-that", "look", re.compile(
+        r"\b(the|a|an|each|every|any|no)\s+\w+\s+(it|we|you|they|I)\s+"
+        r"(never\s+|did not\s+|cannot\s+)?\w+(ed|ew|aw|ose|ook|ade|ept|eft|et|ound)\b")),
+    # A noun used as a verb where a plain verb exists: "pin a number", "gate the fit".
+    ("noun-as-verb", "look", re.compile(
+        r"\b(pins?|pinned|pinning|gates?|gated|gating|buckets?|bucketed|footnotes?|calendars?|"
+        r"plumbs?|plumbed|wires? up|wired up|bakes? in|baked in|sanity-checks?|spot-checks?|"
+        r"ships?|shipped|surfaces?|surfaced)\s+(it|them|the|a|an|this|that|its|every|each)\b",
+        re.I)),
 ]
 
 
@@ -73,8 +101,22 @@ def prose_of_python(source, place):
     return lines
 
 
+def prose_of_markdown(text, place):
+    """Return (place, text) lines of a Markdown or text file, with code blocks left out."""
+    lines, in_code = [], False
+    for number, line in enumerate(text.splitlines(), start=1):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            lines.append((None, ""))
+        elif not in_code:
+            lines.append((place.format(line=number), line))
+    return lines
+
+
 def prose_of_file(path):
-    """Return (place, text) lines of prose for a .py file or a notebook."""
+    """Return (place, text) lines of prose for a .py, .md or .txt file or a notebook."""
+    if path.suffix in (".md", ".txt"):
+        return prose_of_markdown(path.read_text(), f"{path}:{{line}}")
     if path.suffix != ".ipynb":
         return prose_of_python(path.read_text(), f"{path}:{{line}}")
     lines = []
