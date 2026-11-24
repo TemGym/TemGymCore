@@ -60,18 +60,53 @@ from microscope_functions import (  # noqa: E402
     set_lens_from_below,
 )
 
-# ring_radius leaves out DIRECT_BEAM_PX pixels about the direct beam. It tries rings of the widths
-# RING_WIDTHS_PX (rms). On the simulated NEOARM at DIFF row 10, the smallest direct beam is about
-# 15 px wide. The rings there are about 5 px wide (2026-11-23). The values are choices.
+# ring_radius leaves out DIRECT_BEAM_PX pixels about the direct beam. It compares the profile with
+# rings of the widths RING_WIDTHS_PX (rms). On the simulated NEOARM at DIFF row 10, the smallest
+# direct beam is about 15 px wide. The rings there are about 5 px wide (2026-11-23). The values
+# are choices.
 DIRECT_BEAM_PX = 20
 # A best match within EDGE_RADII steps of a quarter pixel from DIRECT_BEAM_PX is no ring. A wide
-# direct beam falls off there and matches a ring at the inner edge best (2026-11-23). A choice.
+# direct beam falls off there and matches a ring at the inner edge best (2026-11-23).
+# The value is a choice.
 EDGE_RADII = 8
 RING_WIDTHS_PX = (2.0, 4.0, 6.0, 9.0)
 
 # grating_period pads the frame to this many pixels before its Fourier transform. The peak of a
 # period of 50 px falls on a grid of about 0.1 % of its frequency. The value is a choice.
 PADDED_PX = 4096
+
+MAG, DIFF = 0, 4
+# The rows of the rulers. At MAG X40k, the grating's period is 56 px on the simulated SightX. At
+# DIFF row 10, the gold's 111 ring has a radius of 45 px, and its 220 ring stays on the SightX
+# (2026-11-22). Both rows are choices.
+MAG_ROW = 13
+DIFF_ROW = 10
+# CL3 spreads the beam over the grating this far above its value, approached from below, as in
+# ht_centre.py. The value is a choice.
+CL3_SPREAD_DAC = 3000
+# For the gold, the script measures the rings at CL3 values about its value, first coarsely and
+# then finely about the best coarse value. On the simulated NEOARM the rings match best about 2600
+# units below the console's CL3, at the smallest spot. The 111 ring measures within 1 % of its
+# true radius from 2800 to 1800 units below (2026-11-23). The fine steps are well inside that
+# span. The real NEOARM's best value is not known. Both sets are choices.
+COARSE_RING_OFFSETS_DAC = tuple(range(-6000, 3001, 1000))
+FINE_RING_OFFSETS_DAC = tuple(range(-1000, 1001, 200))
+# The lenses of the row. Each lens comes to the row's value from below, as in the recording that
+# the model fits. A lens's lag moves the magnification by a few percent (2026-11-22, simulated).
+PROJECTOR_LENSES = ("IL1", "IL2", "IL3", "PL1")
+# The ratios of the gold rings' radii (111, 200, 220) and their strengths, as in TemGym's
+# PolycrystallineFilm.gold. A ratio is d(111) / d(hkl) for a cubic lattice. A strength is the
+# multiplicity times a guess of the structure factor.
+GOLD_RATIOS = (1.0, 2 / np.sqrt(3), np.sqrt(8 / 3))
+GOLD_WEIGHTS = (8.0, 4.8, 6.0)
+# The script waits for the column to settle. The values are choices. R15 gives 2 s after a change of
+# mode.
+SETTLE_LENS_S = 0.5
+SETTLE_MODE_S = 2.0
+SETTLE_ROW_S = 1.0
+# The simulated NEOARM has no time to settle, so a rehearsal does not wait.
+if SIMULATED:
+    SETTLE_LENS_S = SETTLE_MODE_S = SETTLE_ROW_S = 0.0
 
 
 def direct_beam(frame):
@@ -228,9 +263,9 @@ def sharpest_rings(monitor, name, offsets_dac, settle_s):
             print(f"{name} {dac}: {why}")
         matches.append(match)
     set_lens_from_below(monitor, name, start, settle_s)
-    best = int(values[np.argmax(matches)])
     if max(matches) < 0:
         raise RuntimeError(f"no rings at any value of {name} tried")
+    best = int(values[np.argmax(matches)])
     if best in (values.min(), values.max()):
         print(f"the best rings lie at the edge of the values tried, {best}: try others")
     return best
@@ -242,39 +277,6 @@ adapter = PyJEMAdapter(
 # jemwrap spaces the calls to the real NEOARM by 0.1 s (requirement R16). The simulated NEOARM
 # needs no spacing, so a rehearsal spaces its calls by 1 ms.
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
-
-MAG, DIFF = 0, 4
-# The rows of the rulers. At MAG X40k, the grating's period is 56 px on the simulated SightX. At
-# DIFF row 10, the gold's 111 ring has a radius of 45 px, and its 220 ring stays on the SightX
-# (2026-11-22). Both rows are choices.
-MAG_ROW = 13
-DIFF_ROW = 10
-# CL3 spreads the beam over the grating this far above its value, approached from below, as in
-# ht_centre.py. The value is a choice.
-CL3_SPREAD_DAC = 3000
-# For the gold, the script measures the rings at CL3 values about its value, first coarsely and
-# then finely about the best coarse value. On the simulated NEOARM the rings match best about 2600
-# units below the console's CL3, at the smallest spot. The 111 ring measures within 1 % of its
-# true radius from 2800 to 1800 units below (2026-11-23). The fine steps are well inside that
-# span. The real NEOARM's best value is not known. Both sets are choices.
-COARSE_RING_OFFSETS_DAC = tuple(range(-6000, 3001, 1000))
-FINE_RING_OFFSETS_DAC = tuple(range(-1000, 1001, 200))
-# The lenses of the row. Each lens comes to the row's value from below, as in the recording that
-# the model fits. A lens's lag moves the magnification by a few percent (2026-11-22, simulated).
-PROJECTOR_LENSES = ("IL1", "IL2", "IL3", "PL1")
-# The ratios of the gold rings' radii (111, 200, 220) and their strengths, as in TemGym's
-# PolycrystallineFilm.gold. A ratio is d(111) / d(hkl) for a cubic lattice. A strength is the
-# multiplicity times a guess of the structure factor.
-GOLD_RATIOS = (1.0, 2 / np.sqrt(3), np.sqrt(8 / 3))
-GOLD_WEIGHTS = (8.0, 4.8, 6.0)
-# The script waits for the column to settle. The values are choices. R15 gives 2 s after a change of
-# mode.
-SETTLE_LENS_S = 0.5
-SETTLE_MODE_S = 2.0
-SETTLE_ROW_S = 1.0
-# The simulated NEOARM has no time to settle, so a rehearsal does not wait.
-if SIMULATED:
-    SETTLE_LENS_S = SETTLE_MODE_S = SETTLE_ROW_S = 0.0
 
 OUTPUT = Path(__file__).parent / "output/record_rulers" / datetime.now().strftime("%Y-%m-%d_%H%M%S")
 mode, row = (MAG, MAG_ROW) if RULER == "grating" else (DIFF, DIFF_ROW)
@@ -326,7 +328,6 @@ try:
     OUTPUT.mkdir(parents=True)
     np.savez(OUTPUT / f"ruler_{RULER}.npz", frame=frame, mode=mode, row=row, measured_px=measured)
     print(f"saved the frame to {OUTPUT}")
-    # CL3 goes below its value at the start, so that the restore brings it back from below.
 finally:
     print("every value that the script changed -> its value at the start")
     try:

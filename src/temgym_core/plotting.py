@@ -21,6 +21,7 @@ from .components import (
     Detector,
     DoubleDeflector,
     ElectromagneticLens,
+    GlaserLens,
     HardEdgeSolenoid,
     Lens,
     PhaseBiprism,
@@ -328,7 +329,7 @@ def _compute_cumulative_rotation(
         # Propagation step – no rotation change
         angles.append(np.asarray(cum, dtype=float).copy())
         # Component application step
-        if isinstance(c, (_EMLens, PolePieceLens)):
+        if isinstance(c, (_EMLens, PolePieceLens, GlaserLens)):
             cum = np.asarray(cum, dtype=float) + np.asarray(
                 c.rotation_angle(voltage_use), dtype=float
             )
@@ -628,7 +629,7 @@ def plot_model(
         elif isinstance(c, Deflector):
             _label_component(ax, label_x, c.z, name, p)
             _draw_deflector(c.z)
-        elif isinstance(c, (Lens, HardEdgeSolenoid, ElectromagneticLens, PolePieceLens)):
+        elif isinstance(c, (Lens, HardEdgeSolenoid, ElectromagneticLens, PolePieceLens, GlaserLens)):
             # A finite solenoid, or a thick electromagnetic lens, is drawn as a lens at its centre.
             body = getattr(c, "length", None)
             if body is None and isinstance(c, ElectromagneticLens):

@@ -3,11 +3,12 @@
 The guide has this goal. When CL3 takes the beam through its crossover, the beam does not move.
 An aperture off the beam's axis lets through a beam that leans. On one side of the crossover, the
 beam lands on one side. On the other side of the crossover, it lands on the other side. The script
-works at MAG X8000. It centres the beam with CLA1. Then it takes the beam centre with CL3 a step
-below and a step above its value. The difference of the two centres is how far the beam moves
-through the crossover. Two trial moves of the aperture give how that difference changes with the
-aperture's position. Then the aperture goes, in limited steps, to where the difference vanishes.
-The script repeats this until the beam moves less than SHIFT_PX through the crossover.
+works at MAG X50k, as the guide asks. It centres the beam with CLA1. Then it takes the beam centre
+with CL3 a step below and a step above its value. The difference of the two centres is how far the
+beam moves through the crossover. Two trial moves of the aperture give how that difference
+changes with the aperture's position. Then the aperture goes, in limited steps, to where the
+difference vanishes. The script repeats this until the beam moves less than SHIFT_PX through the
+crossover.
 
 The script centres the aperture that the console selects. Select the condenser aperture to centre
 before the script starts. jemwrap does not let a script change the selection. On the simulated
@@ -60,11 +61,12 @@ adapter = PyJEMAdapter(
 # needs no spacing, so a rehearsal spaces its calls by 1 ms.
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
 
-MAG, ROW = 0, 6  # At MAG X8000, the beam stays on the SightX on both sides of the crossover.
+MAG, ROW = 0, 14  # MAG X50k, as the guide asks. The spread beam stays on the SightX.
 # CL3 goes this far below and above its value, from below each time. On the simulated NEOARM at
-# X8000, 800 units moved the beam by 3 to 40 px through the crossover, depending on the aperture
-# (2026-11-22). The value is a choice.
-CL3_STEP_DAC = 800
+# X50k, with the hidden aperture offset, 3000 units moved the beam by 10 px through the crossover.
+# 4000 units moved it by 13.6 px (2026-11-24). The larger step puts the hidden error above the 10 px of
+# example E21, so that the script has a real error to remove. The value is a choice.
+CL3_STEP_DAC = 4000
 # The trial move of the aperture and its largest move at once, in Apt3 units. On the simulated
 # NEOARM, 200 units changed the shift through the crossover by up to 40 px. Both values are
 # choices.

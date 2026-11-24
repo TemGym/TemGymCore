@@ -52,8 +52,10 @@ Never write:
 
 ### How a comment is worded
 
-Comments, docstrings and notebook markdown cells follow the structural rules of Simplified
-Technical English (ASD-STE100, as in the `asd-ste100` skill, strict mode). The rules:
+Comments, docstrings and notebook markdown cells follow the `clear-writing` skill. It adds
+six constructions to avoid, from a study of what makes AI-written text hard to read. They also
+follow the structural rules of Simplified Technical English (ASD-STE100, as in the `asd-ste100`
+skill, strict mode). The rules:
 
 1. **Full sentences.** Each sentence has its subject, its verb and its articles, and ends
    with a full stop. No fragments, no dropped words.

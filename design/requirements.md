@@ -35,9 +35,9 @@ are in `examples.md`. Users are in `stakeholders.md`.
 
 ### 1.2 Current solutions
 
-- R7 `[record]` Today the beam is positioned by hand at the console. The console values
+- R7 `[answered]` 2026-11-24 Today the beam is positioned by hand at the console. The console values
   (DAC values) have no stated relation to position on the sample or on the camera.
-- R8 `[record]` `examples/microscope_inversion/` holds a model notebook
+- R8 `[answered]` 2026-11-24 `examples/microscope_inversion/` holds a model notebook
   (`neoarm_model.ipynb`), an offline rehearsal (`neoarm_predictor_offline.ipynb`) and
   recording scripts. The principal finds the code hard to read (wrappers, a `scope`
   object). Source: sessions of 2026-11-18 and 2026-11-19.
@@ -59,8 +59,10 @@ See `stakeholders.md`.
 
 ### 2.1 Use scenarios
 
-- S1 `[record]` **Calibrate.** At the microscope, a plain PyJEM script records frames while
-  it changes lenses and deflectors. The model is fitted to the recording. Examples: E1, E2.
+- S1 `[answered]` 2026-11-24 **Calibrate.** At the microscope, a script records frames while it changes
+  lenses and deflectors through jemwrap's control functions. The model is fitted to the
+  recording. A shorter recording comes before the first real one (the principal, 2026-11-24).
+  Examples: E1, E2.
 - S2 `[answered]` **Predict.** From console values, the model gives the beam's centre and
   size on the SightX camera. Examples: E1, E2, E3.
 - S3 `[answered]` **Recover.** When a prediction is off, a small calibration routine moves
@@ -96,11 +98,11 @@ See `stakeholders.md`.
 - U2 `[unknown]` How absolute units on the sample plane are obtained. Frames from one
   camera cannot give them without a ruler (a grating image, diffraction rings or a second
   camera). Source: `neoarm_model.ipynb`, section 7.
-- U5 `[record]` Whether the choice of a fixed value changes any prediction. With only the gauge
-  freedoms fixed (M14), no: E9 moves each of the six fixed numbers by a plausible error, and the
-  kept-back predictions move by 0.08 px at most (2026-11-20, M13). Before that, the fixed
-  objective moved them by up to 17 px, and CL1's position, the other condenser positions and the
-  corrector were not settled.
+- U5 `[answered]` 2026-11-24 Whether the choice of a fixed value changes any prediction. On the simulated
+  NEOARM of 2026-11-24, no. E9 refits with each held number moved by its plausible error, by
+  continuation, and the kept-back predictions move by 0.15 px at most. E25 checks settings
+  outside the recorded range, with the projector lenses 3000 units off, and they move by 0.57 px
+  at most. The real NEOARM may differ (U1).
 - U4 `[answered]` The model must be clear about which components are static and which
   change. The model must not depend on things that cannot be known at the real microscope.
   The principal wants a round of questions on how the TemGym model is represented before
@@ -124,7 +126,7 @@ See `stakeholders.md`.
 
 ### 2.3 Interfaces with existing systems
 
-- R13 `[record]` The microscope is a JEOL NEOARM, controlled through PyJEM (`TEM3`,
+- R13 `[answered]` 2026-11-24 The microscope is a JEOL NEOARM, controlled through PyJEM (`TEM3`,
   `detector`). The camera is the SightX ("screenCamera").
 - R14 `[answered]` PyJEM must not be called too often. Too many calls in a short time can
   crash it. A crash is not serious, but scripts must pace their calls.
@@ -134,7 +136,7 @@ See `stakeholders.md`.
 - R16 `[answered]` The shortest time between two PyJEM calls is 0.1 s, for now.
 - R28 `[answered]` The SightX camera is 12 cm wide. This is one known length in real
   units. `[record]` The simulated camera has 1916 pixels of 62.6 µm, which is 12 cm.
-- R17 `[record]` The model is built from TemGym components. Optics that TemGym lacks are
+- R17 `[answered]` 2026-11-24 The model is built from TemGym components. Optics that TemGym lacks are
   added to TemGym (`.claude/skills/temgym/SKILL.md`).
 
 - R30 `[answered]` Data from the real microscope exists: the console's DAC values at
@@ -151,7 +153,7 @@ See `stakeholders.md`.
   microscope. It makes it much easier to see what a PyJEM script does.
 - J2 `[answered]` Monitoring in this project may need to go through jemwrap. The PyJEM
   skill may need a revision for this. The build does not start before this is settled.
-- J3 `[record]` From jemwrap's own requirements document: a background monitor polls the
+- J3 `[answered]` 2026-11-24 From jemwrap's own requirements document: a background monitor polls the
   microscope and keeps a typed state (lenses, deflectors, apertures, stage, EOS, SightX and
   more). All its reads go through one rate limiter, 10 Hz by default. A value is polled
   every 15 s, and every 1 s while it changes. PyJEM modules can be injected, so it can run
@@ -160,10 +162,7 @@ See `stakeholders.md`.
   jemwrap changed so that it has all the calls this project needs and is a clean, safe
   interface to the microscope. Scripts use jemwrap to handle the microscope. This replaces
   the rule of plain PyJEM calls in the PyJEM skill (R27), once the design below is agreed.
-- J8 `[record]` jemwrap today has no call that changes the microscope. Its endpoint table
-  already records, for each value, the PyJEM setter name, the type and the allowed range.
-  Its rate limiter serialises calls and keeps a minimum time between them. Source:
-  `jemwrap/src/jemwrap/endpoints.py`, `rate_limit.py`, `requirements.md`.
+- J8 struck 2026-11-24 (the principal): no longer true; J13 describes jemwrap's control functions.
 - J9 `[answered]` The design for control in jemwrap, accepted on the condition of J12:
   1. One call sets one value. The call checks the type and range from the endpoint table,
      goes through the same rate limiter as the reads, reads the value back and returns it.
@@ -176,11 +175,14 @@ See `stakeholders.md`.
   4. One call restores the settable values from a snapshot taken at the start (E6).
   5. The web page stays read-only. No call that changes the microscope is reachable from
      the network.
-- J13 `[record]` What stage 4 built (2026-11-19), on branch `control` of the jemwrap
+- J13 `[answered]` 2026-11-24 What stage 4 built (2026-11-19), on branch `control` of the jemwrap
   repository: `jemwrap.control` with `read_value`, `set_value`, `settable_snapshot`,
   `restore` and `take_frame`; a write path in the endpoint table; `MicroscopeMonitor.poll_now`.
   Every settable key ran on the simulated NEOARM and on the offline PyJEM. No setter has
   run on a real microscope.
+  On 2026-11-22 the settable list gained the condenser and objective stigmators (CLs, OLs),
+  the gun shift and tilt (GunA1, GunA2), the aperture position, and the HT wobbler, which PyJEM
+  can set but not read back (`WRITE_ONLY`). The branch has 202 tests and is uncommitted.
 - J14 `[answered]` The principal accepted on 2026-11-19:
   - plain functions that take the monitor, in place of a control object;
   - the narrowest settable list (M1's lenses, SpotA, CLA1, CLA2, the shift and tilt balances,
@@ -211,18 +213,18 @@ See `stakeholders.md`.
   the state, one small module for each responsibility, a test for each behaviour in
   `tests/`, its own `requirements.md` kept up to date as the description of the package,
   and `flake8` with a line length of 110.
-- J10 `[record]` jemwrap is a separate git repository with its own remote, and it holds a
+- J10 `[answered]` 2026-11-24 jemwrap is a separate git repository with its own remote, and it holds a
   bundled copy of PyJEM. It is not part of the public TemGymCore repository and must not
   be committed into it.
 - J4 `[answered]` A script's calls and jemwrap's polling share one rate limiter (J9, item 1).
   This resolves R14 in one place.
 - J5 `[answered]` A script reads the values it needs at once with the call of J9, item 3.
-- J6 `[record]` jemwrap runs on TemGym's simulated microscope (2026-11-19, stage 3). The
+- J6 `[answered]` 2026-11-24 jemwrap runs on TemGym's simulated microscope (2026-11-19, stage 3). The
   simulator gained a `sightx` module, `GetAlphaSelectorEx` and `GetScreen`, and now returns
   PyJEM's types for `GetCurrentMagSelectorID` and the camera settings. Every value this project
   uses reads without an error. The gun, vacuum, stage, STEM detectors and EDS stay unemulated,
   and jemwrap shows errors for them. A frame through jemwrap at the recorded MAG 40k state has
-  an rms beam size of 58 px. The real NEOARM gave 60 px.
+  an rms beam size of 58 px, on the simulator of that date. The real NEOARM gave 60 px.
 - J11 `[answered]` The width of the SightX stays at 12 cm (R28). jemwrap's notes give
   10636 pixels per metre for the camera, which gives 9 cm or 18 cm depending on the
   binning. The principal decided on 2026-11-19 not to use that value.
@@ -250,6 +252,12 @@ See `stakeholders.md`.
     versions of the block: free space (corrector off), and a transfer with a magnification of -1
     and nothing else (corrector on). The fit runs with each, and the misfit shows which one the
     microscope has.
+  - `[answered]` (2026-11-24) The model always holds the corrector off, as free space. The
+    principal: "lets just always assume the corrector is off actually - let's make that known -
+    so then we don't have to worry about it". The fit does not choose the corrector's state.
+    On the recording of 2026-11-24, the corrector-on starts reached a misfit of 517, and the
+    corrector-off fit reached 474. At the real NEOARM, the corrector stays off while the
+    recording runs and while the predictions are in use.
 - M15 `[answered]` The objective's focus is a component that changes. On 2026-11-20 the
   principal saw that the model holds only for the objective at the standard focus of the console
   rows, in normal work at eucentric height, and chose to model a focus change. The objective's
@@ -309,7 +317,7 @@ See `stakeholders.md`.
   provided we have sampled enough"; "keep on sampling gaussians until convergence"; a thin phase
   object is "a harder problem... but still". Local refinement of the sampling was tried and set
   aside by the principal (2026-11-22).
-- M19 `[record]` Where the Gaussian beam model stands (2026-11-22, change record): the sparse
+- M19 `[answered]` 2026-11-24 Where the Gaussian beam model stands (2026-11-22, change record): the sparse
   Pallas renderer is back, 256 x 256 in about 2 ms; `converged_gaussian_image` refines the
   beamlets until the image changes by less than a tolerance; against exact images a cross
   grating at focus is 0.36 % off at 261 121 beamlets, and a 10 nm aperture at 10 um defocus
@@ -326,9 +334,9 @@ See `stakeholders.md`.
   fitted model. The form must be extendable: a static component can later become a
   component that changes or that the fit adjusts, without a rewrite of the model. One
   `ABCDTransfer` box for each static section is rejected.
-- M4 `[record]` M3 holds within a range. In the condenser fit, any CM field length from
-  2 mm to 10 mm fitted the data equally well, and 30 mm or more did not. Source: session of
-  2026-11-18.
+- M4 `[answered]` 2026-11-24 M3 holds within a range. CM is a Glaser lens with a half-width and
+  a focusing factor. Its half-width, focusing factor and strength trade against each other
+  exactly, so the fit holds the half-width and the focusing factor and fits the strength.
 - M5 `[answered]` The model is non-dimensional. All lengths are in units of the column
   length L. Lens positions in metres cannot be found for now, unless a special fitting
   routine is made. The goal is a non-dimensional microscope that predicts.
@@ -366,51 +374,24 @@ See `stakeholders.md`.
   the image in focus, and the labels set one mean scale for MAG and one for DIFF. Recordings
   of lens and deflector changes give the rest. The principal called this result very good on
   2026-11-19 and asked to continue with it.
-- M12 `[record]` One factor along the column stays free. Every axial length can stretch by
+- M12 `[answered]` 2026-11-24 One factor along the column stays free. Every axial length can stretch by
   one factor with no change to the lens changes, the MAG magnifications or the MAG focus. The
   DIFF labels, in metres, set that factor through the drawing's L. The manual's objective
   focal length (1.9 mm) and the fitted 2.1 mm agree to about 10 %. A known diffraction ring
   or a grating sets it independently (U2).
-- M13 `[record]` The fit of 2026-11-20 (`examples/neoarm/neoarm_fit.ipynb`) starts from notebook 1
-  and fits the recording of the simulated NEOARM. It never reads the hidden numbers.
+  Both rulers work on the simulated NEOARM (2026-11-23): the grating's period within 1.2 % and
+  the gold 111 ring within 1.3 %.
+- M13 `[answered]` 2026-11-24 The fit (`examples/neoarm/neoarm_fit.ipynb`) starts from notebook 1 and
+  fits the recording of the simulated NEOARM. It never reads the hidden numbers.
   - The fitted microscope will always be wrong in its numbers. It must predict, and its
     predictions must not depend on the values chosen for the parts that do not change (M14). A
     fit that returns the hidden numbers is not the aim.
-  - The hidden microscope also differs in CM's gap (10 %), which the fit holds fixed as a gauge
-    choice, and in CLA1's position (3 mm), which it now fits. Its SightX is off the axis and
-    turned, which the fit's camera shift and its fitted deflector directions take up.
-  - The objective sits only 0.03 mm further from the specimen than its focal length. 1 % of the
-    focal length is 75 % of that distance. A hidden objective 8 % shorter made a column that the
-    recording script could not follow. Hidden differences are now chosen with a trace without
-    frames first.
-  - With the objective held fixed: a 10 % longer objective moved kept-back predictions by up to
-    3.7 px (E9 failed), and a hidden objective at another distance (2.20 mm against 2.10 mm, focal
-    length 2.15 mm against 2.07 mm) moved them by up to 17 px (E14 failed).
-  - The objective's focal length, distance and focus law are now fitted (M2, M15). From notebook
-    1's objective the fit gets lost. The notebook starts the focal length at 0.5 to 3 times
-    notebook 1's gap to the specimen, with both mirror choices, ten fits at once on the GPU. The
-    starts further from it end at the same fit (misfit 138) and predict the same. This is a check
-    of the fit's start, not E9.
-  - The fit ends at a distance of 1.84 mm, a focal length of 1.81 mm and 3.2e-7 of excitation per
-    OLf unit, not the hidden 2.20 mm, 2.15 mm and 4e-7. It still predicts every kept-back frame
-    within 1.2 px. The recording fixes what the objective does, not these numbers one by one.
-  - Kept-back rows (MAG and DIFF), settings with several lenses moved and spot 0 are predicted
-    within 0.1 px, the beam sizes within 0.3 % (median). The focus series of X100k and 1 m, which
-    the fit never saw, is predicted within 0.5 px and 0.1 px rms (E15; 2 of its 48 frames lost the
-    beam). These misses show that the fit recovers a column of this kind. They do not show the
-    accuracy at the real NEOARM (U1).
-  - The hidden microscope has the model's form: the same lens laws and focus law, and many of
-    notebook 1's numbers. It differs in its source size and in numbers the fit can follow. So the
-    test shows that a model of the right form predicts, not how a wrong form fails (review of
-    2026-11-20).
-  - With twelve numbers fixed, E9 failed or was not settled for seven of them. The fit now holds
-    only the six gauge-fixing numbers (M14) and fits the rest, 63 numbers. E9 moves each of the
-    six in twenty steps with a refit at each: every refit reaches the best misfit (138), and the
-    kept-back predictions move by 0.08 px at most. E9 passes. Moved by 5 mm, CL1 needs these small
-    steps: half a millimetre at once leaves a misfit of 270 000, and the fit follows by moving
-    CL3, SpotA, CLA1 and CLA2 and lengthening the corrector's focal length by 2 %.
-  - The fit needs the camera's mirror image. The other choice ends with a misfit of 20 000 against
-    138.
+  - The hidden microscope has the model's form. So the test shows that a model of the right form
+    predicts. It does not show how a model of the wrong form fails (review of 2026-11-20).
+  - The fit of 2026-11-24 fits 77 numbers and holds 7. Its misfit is 474 over the 1318 frames
+    in the fit. E1, E2, E3 and E14 pass, E9 passes at 0.15 px and E25 at 0.57 px. E15 is set
+    aside with the objective lens. The history of the
+    fit is in `design/changes/neoarm-first-version.md`.
 - M8 `[answered]` Beyond M1, the first controls added from the alignment guide are the
   condenser pivot points (tilt balance and shift balance). The gun shift and tilt, the
   stigmators, the corrector beam tilt and the aperture are not in the first version.
@@ -420,27 +401,29 @@ See `stakeholders.md`.
 - C1 `[answered]` The model does not have to reproduce the real CL3 data exactly. The
   model must have the degrees of freedom to capture the real microscope, and its condenser
   must follow the rough behaviour of the real microscope.
-- C2 `[assumed]` "Rough behaviour" means three things. The beam goes through a focus as
+- C2 `[answered]` 2026-11-24 "Rough behaviour" means three things. The beam goes through a focus as
   CL3 changes. The CL3 value of that focus moves with the spot size in the same direction
   as on the real microscope. The beam size changes with CL3 at about the measured rate.
   Example E13 gives the numbers.
-- C3 `[record]` The condenser that the rehearsal runs today is a designed one. It does not
-  follow the real CL3 data. The condenser that does follow the data (focus curve to 3 %)
-  cannot run in the rehearsal yet, because the hidden microscope's lens offsets are too
-  large for it (U3). So C1 is not met today.
+- C3 `[answered]` 2026-11-24 Since the final simulator of 2026-11-22, the hidden condenser is matched to
+  the console's whole spot table of alpha 1: each spot focuses 300 units below its console CL3.
+  So C1 is met on the simulated NEOARM. The real NEOARM's condenser is not yet checked against a
+  focus curve at each spot (see Parallel illumination).
 - C4 `[answered]` Spot alignment (SpotA) is a concern. Its value moves in the console data,
   and the model must deal with it.
-- C5 `[record]` In the console data of 2026-11-17, SpotA changes with the spot size (about
+- C5 `[answered]` 2026-11-24 In the console data of 2026-11-17, SpotA changes with the spot size (about
   570 units in x and 420 in y from spot 0 to spot 4 at alpha 0) and with alpha. It does
   not change across the MAG rows at one spot. The condenser stigmator (CLs) also changes
-  with the spot size. The present notebooks do not have SpotA.
+  with the spot size.
+  SpotA is in the model and in the simulator, which uses the console's SpotA as it is. A change
+  of spot moves the simulated beam by at most 34 nm.
 - C6 `[answered]` SpotA is one more component that changes (M1): a TemGym `Deflector` in the
   condenser, with its value read from the console for each frame. The recording kicks
   SpotA like CLA1, so that the fit finds how far a SpotA unit moves the beam. The model
   then follows the beam when the spot size changes.
 - C7 `[answered]` Another condenser deflector, at the bottom of the condenser, is sometimes
   used and cannot be controlled. It is ignored for now.
-- C8 `[record]` On 2026-11-19 `examples/neoarm/fit_condenser.py` fitted CL1, CL3 and CM as
+- C8 `[answered]` 2026-11-24 On 2026-11-19 `examples/neoarm/fit_condenser.py` fitted CL1, CL3 and CM as
   `PolePieceLens` components (M10) to the focus curve and the parallel settings at alpha 1.
   - The beam size follows the focus curve within 2 % from MAG 30k to 500k. At MAG 40k the
     model gives 60.8 px against the measured 59.8 px.
@@ -449,6 +432,12 @@ See `stakeholders.md`.
   - The fit does not reach the operator's parallel settings. The model's parallel beam is
     600 to 3000 CL3 units away, more at the larger spot sizes. A free source position or a
     factor on the condenser coils does not remove this. The cause is not known.
+    The principal (2026-11-24): the operator judged "parallel" by the smallest DIFF spot. That
+    is the true parallel beam only when the diffraction focus (IL1) images the objective's back
+    focal plane exactly. The five frames are MAG frames (function mode 0) of the spread beam.
+    They record CL1, CL3, CM and the deflectors, but not the DIFF row or IL1 that the operator
+    used. Open: model the operator's criterion (the CL3 of the smallest DIFF spot at that row)
+    instead of the exit angle, and find which DIFF row the operator used.
   - The fit cannot find the source size, which runs to zero. Only the spread of angles
     matters for these data.
   - No rotation measurement gives the ampere-turns per DAC unit of the condenser. It uses
@@ -459,14 +448,17 @@ See `stakeholders.md`.
 - H1 `[answered]` Hysteresis of the lenses is a known problem. The principal wants a good
   way to include it: either the model fits it, or the work finds a way to deal with the
   errors that it gives.
-- H2 `[record]` The simulated microscope has a hysteresis model for each lens
+- H2 `[answered]` 2026-11-24 The simulated microscope has a hysteresis model for each lens
   (`LensHysteresis` in `pyjem_simulator`). In the rehearsal, the lag of CL1 and CL3 moved
   the beam by up to 7 px at MAG 500k near the condenser focus. Source: session of
   2026-11-18.
-- H3 `[record]` Scripts already set a lens from 2000 units below its value, so that the
+  The final simulator's lag is 150 units for a lens approached from below. The fit fits the
+  lags and finds 120 to 152 units.
+- H3 `[answered]` 2026-11-24 Scripts already set a lens from 2000 units below its value, so that the
   lens has the same history each time (`.claude/skills/pyjem/SKILL.md`).
-- H4 `[record]` `record_predictor.py` has a stage that reaches the same lens values from
-  below and from above. No such recording from the real microscope has been analysed.
+- H4 `[answered]` 2026-11-24 `record_hysteresis.py` (stage 10) reaches the same lens values by different
+  routes. On the simulated NEOARM it recovers the lag of 150 units. No such recording from the
+  real microscope has been analysed.
 - H6 `[answered]` The first version avoids hysteresis (H3) and measures it on the real
   microscope (H5). The model fits hysteresis only if the measured error is larger than the
   10 px budget (R20).
@@ -475,9 +467,9 @@ See `stakeholders.md`.
 
 ### 2.4 Operating conditions
 
-- R18 `[record]` Recording scripts run on the microscope PC with numpy, PyJEM and jemwrap
-  (which needs `rich`).
-  Fitting and rehearsal run offline with TemGym and JAX.
+- R18 `[answered]` 2026-11-24 Recording scripts run on the microscope PC with numpy, PyJEM and jemwrap
+  (which needs `rich`). The PC needs jemwrap's `control` branch, which holds the control
+  functions. Fitting and rehearsal run offline with TemGym and JAX.
 
 ### 2.5 Availability and reliability
 
@@ -506,8 +498,10 @@ See `stakeholders.md`.
 
 ### 2.7 Testing, installation and service
 
-- R23 `[record]` The fit is tested on rows it never saw (kept-back rows), a kept-back spot
-  size, and moves of several controls at once.
+- R23 `[answered]` 2026-11-24 The fit is tested on rows that it never saw (kept-back rows), a kept-back
+  spot size, moves of several controls at once, the held numbers moved by their plausible
+  errors (E9), and settings outside the recorded range (E25). The focus series (E15) is set
+  aside with the objective lens (2026-11-24).
 
 - R34 `[answered]` (Q9) A fit is finished when its misfit falls by less than 0.1 % over 50 steps,
   not after a fixed number of steps. A fit that reaches its step limit first says so, and its
@@ -564,8 +558,8 @@ Not asked yet.
 
 ### 2.12 Applicable standards
 
-- R27 `[record]` Code, comments and notebooks follow the three project skills in
-  `.claude/skills/` (readable-python, temgym, pyjem).
+- R27 `[answered]` 2026-11-24 Code, comments and notebooks follow the four project skills in
+  `.claude/skills/`: readable-python, temgym, pyjem, and clear-writing for all writing.
 
 ## Release
 
@@ -635,8 +629,9 @@ Opened on 2026-11-22:
   are choices with no NEOARM source. The fitted model is paraxial and has no aperture (U8). For
   the principal: which first, the rings or the aberrations; and does the predictor need to fit
   them, or only the simulator show them? (Answered above.)
-- Q21 `[deferred]` Stage Z: settable as a value of `WRITE_ONLY`, and within which limits? Safety
-  limit: the principal or the instrument's owner decides. Deferred by the principal to later.
+- Q21 `[answered]` 2026-11-24, the principal: "The stage z - there are limits on the stage z
+  already anyway". jemwrap may set stage Z without limits of its own; the stage's own limits
+  hold. Not built: image focus, which needs it, is set aside with the objective lens.
 - Q22 `[answered]` 2026-11-22. The principal: "so here I guess its iterative so... I know that
   is something we have to worry about." Then "Q22a yes, Q22b yes": the loop is record for the
   predictor and fit, run the recipe, re-record only what the alignment changed and refit those
@@ -730,3 +725,39 @@ Status of 2026-11-23 (the principal's review):
   how far the fixed numbers move a prediction with OLf 9000 units off. The wide focus series
   stays in the recording. Deferred to a later stage, owner the principal. Rerun: E25
   passes (0.35 px at most, the focal length at MAG row 7); E1 to E15 and E9 as before.
+- Order of work `[answered]` 2026-11-24, the principal: "Lets not do the real recording yet - I
+  need to do a review of the notebooks and code with you - and a walkthrough, then we need to cut
+  down the number of frames recorded for the walkthrough." Next: a review of the notebooks and
+  code with the principal, then a walk-through, then a shorter recording; the first real recording
+  after that. The condenser aperture ("I think it's basically at CL3") is already in the
+  simulated NEOARM at the drawing's CLAperture, 11.6 mm below CL3 (Q17, built 2026-11-22).
+- Parallel illumination `[answered]` 2026-11-24, the principal: "We need predictions of beam
+  position and beam size for a parallel illumination in one plane." The plane is the specimen
+  plane, seen in MAG through the projector (the principal, 2026-11-24). Example: E26. Proposed: at each spot, a few MAG
+  frames at CL3 values about the operator's near-parallel CL3, with the whole lens state saved.
+  The fit then fits their beam sizes like any MAG frame, and no frame needs to be exactly
+  parallel. The five parallel frames of calimages.zip are MAG frames, but they lack the
+  magnification, so their sizes cannot enter the fit.
+  `[deferred]` 2026-11-24, the principal: "maybe this is scope creep for now". E26 and its
+  frames wait until after the first real recording. The shorter recording for the walk-through
+  does not add them. Until then the model's prediction near the parallel CL3 is an
+  extrapolation, because the fit sees no frames there.
+- The focus series left out of the fit `[answered]` 2026-11-24, the principal: "SO I think taking
+  it out is ok?" and "Yes, set E15 aside". The recording keeps the frames of the objective's focus
+  series. The fit notebook leaves them out, and E15 is set aside with the objective lens. The
+  model holds the change of the objective's excitation per OLf unit at notebook 1's guess. Reason:
+  on the recording that was taken after the pivot scripts, the fit with the focus series ended at
+  a misfit of 5498, with IL1 about 1 mm off the axis, and it predicted the kept-back focus series
+  to 84 px rms. Without the focus series the misfit is about 500, and the kept-back frames are
+  within 0.4 px rms.
+- How focus moves a tilted beam `[deferred]` 2026-11-24. When the pivot points are not exact, the
+  beam is tilted at the specimen, and a change of OLf then moves the beam by tens of pixels. The
+  model does not follow that movement. What would resolve it: a focus law for the objective that
+  holds for a tilted beam, tested on a focus series that was recorded with known pivot errors.
+  Deferred to the stage that returns to the objective lens, owner the principal.
+- The diffraction focus and the shift balance `[deferred]` 2026-11-24. `shift_balance.py` stops 35
+  to 50 balance units from the true pivot, because an error of the diffraction focus also moves
+  the spot under the shift wobbler. The tilt at the specimen of the item above comes from this
+  remainder. What would resolve it: a script that sets the diffraction focus before the shift
+  balance, or one that separates the two by their dependence on the wobble. The alignment guide
+  has the same order question. Deferred with the item above, owner the principal.

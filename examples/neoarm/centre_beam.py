@@ -3,25 +3,30 @@
 When the model's prediction leaves the beam off centre, this script brings it back in one step. It
 takes one frame and finds the beam. It reads from neoarm_response.json how far CLA1 (MAG) or the
 projector deflector PLA (DIFF) moves the beam at the row of the microscope. The fitted model of
-notebook 2 gives these values. The script changes that deflector by the amount that, by the model,
-brings the beam to the middle. It takes one more frame to show where the beam landed.
+neoarm_fit.ipynb (notebook 2) gives these values. The script changes that deflector by the amount
+that, by the model, brings the beam to the middle. It takes one more frame to show where the beam
+landed.
 
 The script changes only CLA1 or PLA, and keeps the new value at the end, because that is its
-purpose. It saves nothing. After an error or Ctrl-C, it sets every value that a script may change
-back to its value at the start. It needs the beam on the SightX. For a beam off the camera, use the
-search of record_lens_changes.py.
+purpose. It saves nothing. After an error or Ctrl-C, it sets every value in CHANGES back to its
+value at the start. It needs the beam on the SightX. For a beam off the camera, use the search of
+record_lens_changes.py.
 
-The table holds for the balances of the recording that notebook 2 fitted. When tilt_balance.py or
-shift_balance.py changes TiltBal or ShiftBal, CLA1 acts differently. Then the table needs a new
-recording and fit.
+The values in neoarm_response.json hold only for the balances of the recording that notebook 2
+fitted. When tilt_balance.py or shift_balance.py changes TiltBal or ShiftBal, CLA1 acts
+differently. Then the values need a new recording and fit.
 
-On the simulated NEOARM, the script first does what an operator might do. It selects another row,
-so that the beam lands off centre. At the microscope, that part does not run.
+On the simulated NEOARM, the script first sets ShiftBal and TiltBal to their values in the
+recording that notebook 2 fitted. At the microscope, the alignment sets them before the recording.
+Then it does what an
+operator might do. It selects another row, so that the beam lands off centre. At the microscope,
+that part does not run.
 
 A rehearsal on the simulated NEOARM runs on the CPU. From this folder:
 JAX_PLATFORMS=cpu python centre_beam.py
 """
 
+import csv
 import json
 import time
 from pathlib import Path
@@ -63,8 +68,14 @@ CENTRED_PX = 10
 # The wait after the change of the deflector, before the frame. This time is a choice. No
 # measurement gives it.
 SETTLE_DEFLECTOR_S = 0.2
-# The row that the rehearsal selects first. MAG X60k is a row that the fit never saw.
+# The row that the rehearsal selects first. MAG X60k is not one of the fitted rows.
 REHEARSAL_MODE, REHEARSAL_SELECTOR = MAG, 15
+# The recording that notebook 2 fitted. The rehearsal takes the balances of its first line. With
+# the simulated NEOARM's own balances, CLA1 moves the beam differently, and the beam ended 18.8 px
+# off the middle (2026-11-24).
+REHEARSAL_RECORDING = (
+    Path(__file__).parent / "recordings/lens_changes_simulated_aligned_pivots_2026-11-24.csv"
+)
 # The simulated NEOARM has no time to settle, so a rehearsal does not wait.
 if SIMULATED:
     SETTLE_DEFLECTOR_S = 0.0
@@ -77,12 +88,20 @@ CHANGES = (
     "deflectors.CLA1",
     "deflectors.CLA2",
     "deflectors.PLA",
+    "deflectors.ShiftBal",
+    "deflectors.TiltBal",
 )
 check_binning(monitor)
 start = settable_snapshot(monitor, CHANGES)
 mode_values = None
 try:
     if SIMULATED:
+        with open(REHEARSAL_RECORDING) as recording:
+            first_line = next(csv.DictReader(recording))
+        for balance in ("ShiftBal", "TiltBal"):
+            value = (int(first_line[f"{balance}_x"]), int(first_line[f"{balance}_y"]))
+            print(f"rehearsal: {balance} -> {value}, as in the fitted recording")
+            set_value(monitor, f"deflectors.{balance}", value)
         print(f"rehearsal: function mode -> {MODE_NAMES[REHEARSAL_MODE]}")
         mode_values = enter_mode(monitor, REHEARSAL_MODE, 0.0)
         print(f"rehearsal: selector -> {REHEARSAL_SELECTOR}")
@@ -110,12 +129,12 @@ try:
 
     x, y, _ = find_beam(take_frame(monitor))
     if np.isnan(x):
-        raise SystemExit("the beam left the SightX: the table does not fit this state")
+        raise SystemExit("the beam left the SightX: neoarm_response.json does not fit this state")
     miss = np.hypot(x, y)
     print(f"beam centre after: ({x:.1f}, {y:.1f}) px from the middle, {miss:.1f} px off")
     print("centred (E4)" if miss <= CENTRED_PX else f"more than {CENTRED_PX} px off: run again")
 except BaseException:
-    print("every value that a script may change -> its value at the start")
+    print("every value in CHANGES -> its value at the start")
     try:
         leave_mode(monitor, REHEARSAL_MODE, mode_values)
     finally:

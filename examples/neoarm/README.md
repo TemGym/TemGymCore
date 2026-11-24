@@ -70,13 +70,18 @@ with no model. Then the recording and the fit give a predictor of the microscope
    the DIFF camera lengths 8 cm to 2 m. It centres the beam (CLA1 in MAG, PLA in DIFF), kicks it
    (CLA1 in MAG, CLA2 in DIFF), moves each projector lens and the objective's fine focus, changes
    the spot size, and brings lenses to their values from below and, at a few rows, from above. At
-   three DIFF rows it moves OLf up to 9000 units, so that the fit sees the objective's focal
-   length. It saves every frame and a table in `output/record_lens_changes/<time>/`. The
-   recording that notebook 2 uses is `recordings/lens_changes_simulated_wide_focus_2026-11-23.csv`.
+   three DIFF rows it moves OLf up to 9000 units. Notebook 2 leaves these focus series out
+   for now (E15 is set aside). It saves every frame and a table in
+   `output/record_lens_changes/<time>/`. The
+   recording that notebook 2 uses is
+   `recordings/lens_changes_simulated_aligned_pivots_2026-11-24.csv`. It was taken after
+   `tilt_balance.py` and `shift_balance.py`, in one session on one simulated NEOARM.
 4. **`neoarm_fit.ipynb` (notebook 2): the fit.** It fits the model to the recording and predicts
-   settings that the fit never saw (E1, E2, E3, E9, E14, E15, E17, E19, E25). It writes the fitted
+   settings that were not in the fit (E1, E2, E3, E9, E14, E17, E19, E25). It leaves the
+   objective's focus series out, and E15 is set aside with the objective lens (2026-11-24). It
+   writes the fitted
    numbers to `neoarm_fit.json` and the deflector response of each row to `neoarm_response.json`.
-   It tries the corrector off, imaging with -1, and (by reversed kicks) with +1. At its end it
+   It always holds the corrector off (the principal, 2026-11-24). At its end it
    turns the model's pixels into nm and mrad at the specimen with the rulers (E23).
 5. **`record_rulers.py`: the rulers**, one run each. RULER = "grating" records the cross grating's
    463 nm period at MAG X40k. RULER = "gold" records the gold 111 ring at DIFF row 10.
@@ -143,15 +148,24 @@ spot table. It starts from a recent alignment that is nearly right, with every l
   not show); the shift wobbler 1.6 px before and 0.2 px after; the condenser tilt with the HT
   wobbler 5.9 px before and after (CL1 and CL3 sit off the axis, which the gun and spot alignments
   would set). The second pass changes nothing.
-- Notebook 2: the best of 72 starts reaches a misfit of 547 (corrector -1, mirror -1). Kept-back
-  MAG rows within 0.18 px rms, DIFF rows within 0.05 px, beam sizes within 0.4 % (E1, E2); several
-  lenses moved at once within 0.3 px (E3); spot 0 within 1.1 px (E14); the focus series within
-  1.2 px at X100k and 1.1 px at 1 m, out to OLf 9000 units (E15). E9 passes: with each held
-  number moved by its plausible error, the refits move the kept-back predictions by at most
-  0.19 px (the objective's focal length, 20 %). E25 passes: with each projector lens 3000 units
-  outside the recorded range, the held numbers move a prediction by at most 0.35 px. The rulers
-  give 7.93 nm per px at MAG X40k and 0.2315 mrad per px at DIFF row 10. The whole notebook takes
-  about 40 minutes on a free GPU.
+- Notebook 2 (2026-11-24, Glaser lenses, without the focus series, the corrector held off). The
+  best of 36 starts reaches a misfit of 474, with the mirror -1.
+  - E1 and E2: the kept-back MAG rows are within 0.22 px rms and the DIFF rows within 0.10 px.
+    The beam sizes are within 0.2 %.
+  - E3: the settings with several lenses moved at once are within 0.6 px.
+  - E14: spot 0 is within 0.9 px.
+  - E9 passes. With each held number moved by its plausible error, the refits move the kept-back
+    predictions by at most 0.15 px. The largest is the objective's focal length, 20 % longer.
+  - E25 passes. With each projector lens 3000 units outside the recorded range, the held numbers
+    move a prediction by at most 0.57 px.
+  - The check of the held numbers finds the seven expected freedoms. Two of them are among the
+    fitted numbers, one along x and one along y. Each moves the four projector lenses and the
+    camera to one side together. No prediction changes with them, and the allowed errors of the
+    lens centres hold them.
+  - Some fitted numbers are not the microscope's. The objective's gap ends at 0.0011 mm, and
+    the pivot plane of CLA1 ends outside the column. Only the predictions are tested.
+  - The rulers give 7.92 nm per px at MAG X40k and 0.2315 mrad per px at DIFF row 10.
+  - The whole notebook takes about 5 minutes on a GPU.
 - `record_rulers.py`: the grating's period within 1.2 % of the hidden column's, the gold 111
   ring 46.00 px against 46.62 (1.3 %). The script finds CL3 where the three rings match best.
 
@@ -163,7 +177,10 @@ spot table. It starts from a recent alignment that is nearly right, with every l
 - The gun, spot alignment, stigmator, diff focus and image focus steps of the alignment guide have
   no script.
 - Alignment that involves the objective lens is set aside for now (2026-11-23): OLf far from its
-  row, the objective stigmator, image focus and the rotation centre. Predictions in MAG with OLf
+  row, the objective stigmator, image focus and the rotation centre. The objective's focus series
+  is also out of the fit, and E15 is set aside (2026-11-24). With the beam tilted at the
+  specimen, the model does not follow how a change of OLf moves the beam. Predictions in MAG
+  with OLf
   9000 units off rest on the held CL1 position and objective focal length to about 2 px, and the
   recording cannot reach them: in MAG the beam leaves the SightX from 3000 to 6000 units off.
 - `find_lost_beam` (in `microscope_functions.py`) has no caller yet. It is the routine for a beam

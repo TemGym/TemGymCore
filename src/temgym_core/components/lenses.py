@@ -884,6 +884,98 @@ def _pole_piece_transfer(larmor, gap, bore_radius, steps):
     return jnp.einsum("ij,jk...,kl->il...", back, m, back)
 
 
+@jdc.pytree_dataclass
+class GlaserLens(Component):
+    """A magnetic lens with Glaser's bell-shaped field.
+
+    The axial field has a half-width ``a`` at half its peak:
+
+    .. math::
+
+        B(z) = \\frac{\\mu_0 NI}{\\pi a}\\,\\frac{1}{1 + (z/a)^2}.
+
+    Its integral along the axis is exactly :math:`\\mu_0 NI` (Ampere's law), so the image
+    rotation is ``Rc * NI``, as for :class:`ElectromagneticLens` and :class:`PolePieceLens`.
+
+    The paraxial ray equation of this field has an exact solution (Glaser 1941). With the
+    rotation angle :math:`\\theta` and :math:`\\omega = \\sqrt{1 + s\\,\\theta^2 / \\pi^2}`, the
+    map of the straight-line asymptotes from centre plane to centre plane is
+
+    .. math::
+
+        \\begin{pmatrix} -\\cos\\pi\\omega & -a\\,\\omega\\sin\\pi\\omega \\\\
+        \\sin\\pi\\omega / (a\\,\\omega) & -\\cos\\pi\\omega \\end{pmatrix}.
+
+    The map is exact at any excitation. The lens is not thin, and its principal planes move with
+    the excitation. No integration is needed, so the lens is fast.
+
+    ``focusing`` is the factor :math:`s`. The value 1 is Glaser's bell. Another value keeps the
+    rotation and scales the focusing strength. It stands for a field whose shape differs from
+    the bell. In the field of iron pole pieces, for example, the focusing and the rotation have
+    another ratio. Fits to :class:`PolePieceLens` fields give factors above 1.
+
+    The component acts at its centre plane ``z``. Inside the field, rays are the asymptotes,
+    as for :class:`PolePieceLens`. The lens accepts rays and Gaussian beams.
+
+    Parameters
+    ----------
+    z : float
+        Centre of the field, in the beam length unit.
+    turns : float
+        Number of turns of the coil.
+    current : float
+        Coil current in amperes. ``turns * current`` is the excitation in ampere-turns.
+    half_width : float
+        Half-width ``a`` of the field at half its peak, in the beam length unit.
+    focusing : float
+        Factor ``s`` on the focusing strength. It has no unit. The default 1 is Glaser's bell.
+    x0, y0 : float
+        Axis of the lens, in the beam length unit. A lens off the optical axis focuses and
+        rotates about its own axis.
+    """
+
+    z: float
+    turns: float
+    current: float
+    half_width: float
+    focusing: float = 1.0
+    x0: float = 0.0
+    y0: float = 0.0
+
+    @property
+    def excitation(self) -> float:
+        """The excitation NI in ampere-turns."""
+        return self.turns * self.current
+
+    def rotation_angle(self, voltage: float) -> float:
+        """Image rotation in radians: ``Rc * NI``."""
+        return compute_Rc_from_voltage(voltage) * self.excitation
+
+    def field_shape(self, z: jnp.ndarray) -> jnp.ndarray:
+        """Return B(z) / (mu0 NI) at distance ``z`` from the centre, per beam length unit.
+
+        The shape integrates to 1 along the axis.
+        """
+        return 1 / (jnp.pi * self.half_width * (1 + (z / self.half_width) ** 2))
+
+    def transfer_matrix(self, voltage: float) -> jnp.ndarray:
+        """The 2x2 matrix from centre plane to centre plane, in the rotating frame.
+
+        It acts on (r, r') and holds the focusing alone. Entries broadcast over ``voltage``.
+        The ``[1, 0]`` entry is ``-1 / f``.
+        """
+        rotation = jnp.asarray(self.rotation_angle(voltage))
+        omega = jnp.sqrt(1 + self.focusing * rotation**2 / jnp.pi**2)
+        cos, sin = jnp.cos(jnp.pi * omega), jnp.sin(jnp.pi * omega)
+        reach = self.half_width * omega
+        return jnp.stack([jnp.stack([-cos, -reach * sin]), jnp.stack([sin / reach, -cos])])
+
+    # The ray map and the Gaussian-beam map need only transfer_matrix, rotation_angle and the
+    # axis of the lens, so they are those of PolePieceLens.
+    _call_ray = PolePieceLens._call_ray
+    _call_gaussian = PolePieceLens._call_gaussian
+
+
 @jdc.pytree_dataclass(kw_only=True)
 class FourierTransform:
     """Explicit drift(f) → lens(f) → drift(f) for rays or Gaussians."""

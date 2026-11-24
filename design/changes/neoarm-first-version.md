@@ -712,6 +712,85 @@ and `../examples.md`.
   involving the objective lens and solve it later"). E25 moves only the projector lenses (3000
   units); OLf 9000 is still printed, for the record. Rerun: E25 passes, 0.35 px at most (the
   focal length); with OLf 9000 off, CL1 2.2 px and the focal length 1.3 px. E9 passes as before.
+- Hidden alignment errors made visible (the principal, 2026-11-24: "E10 - and E21 - can we please
+  figure out how to get those working if it means tweaking the scales a little bit?"). On the
+  final simulator the hidden errors hardly moved the beam: TiltBal's 600 units 0.002 px, ShifBal's
+  300 units about 0.04 px against 0.33 px from the diff focus, the aperture's (5, -3) um 0.6 px.
+  Targets, set before any rehearsal or fit with the new values: before its script, each hidden
+  error must swing the beam well over E10's or E21's 10 px where the example is judged, and
+  more than the diff focus does.
+  - The balance knob 50 times coarser: balance_per_dac 2e-4 to 1e-2 (one unit moves a coil-space
+    pivot by 0.01 of the coils' spacing of 0.0173 L, about 124 um). Probe with the error emulated: 1.5 px at X30k with a tilt wobble of 2000,
+    so about 25 px at X500k; 26 px at 80 cm with a shift wobble of 70, against 3.7 px from the
+    diff focus. This also moves the console's pivots, so the lens changes are recorded again.
+  - The wobbles 10 times larger, as script choices: tilt_balance.py 200 to 2000 units (2.3 mrad),
+    shift_balance.py 7 to 70 units. The NEOARM's own wobbler amplitudes are not known.
+  - Aperture centring at the guide's X50k (row 14) with CL3 4000 units each side, where it was
+    X8000 and 800: the hidden offset then moves the beam about 13 px (probe: 10.1 px at 3000).
+    The offset stays: 10 um blocks the 10 um hole's beam.
+- The fit after the pivot scripts, with Glaser lenses and without the focus series (2026-11-24).
+  - Order (the principal: "Yes, align first"): `tilt_balance.py`, `shift_balance.py`, then
+    `record_lens_changes.py`, in one session on one simulated NEOARM. This reverses Q15's
+    "recording first". Recording: `recordings/lens_changes_simulated_aligned_pivots_2026-11-24.csv`,
+    1734 frames.
+  - The model: one pivot plane for each axis of CLA1 and CLA2 (the principal: "Yes, per axis"),
+    and TemGym's new `GlaserLens` with a half-width and a focusing factor for each lens (the
+    principal: "Yes, add it"). The search of 72 starts took about 4 minutes on the GPU, where
+    the pole-piece lenses took 46. With the corrector held off, 36 starts remain.
+  - With the focus series in the fit: misfit 5498, IL1 about 1 mm off the axis, kept-back focus
+    series 84 px rms, E15 fails. The beam is tilted at the specimen, because the pivot scripts
+    stop 35 to 50 balance units from the true pivots, and the model does not follow how OLf then
+    moves the beam.
+  - The focus series left out (the principal: "SO I think taking it out is ok?", "Yes, set E15
+    aside"): 236 frames out, 1318 in the fit, 180 kept back, 77 fitted numbers. The OLf law is
+    held at notebook 1's guess. Result: misfit 474, corrector off (as hidden), frames in the fit
+    0.27 px rms; E1 0.22 px (MAG) and 0.10 px (DIFF), E2 0.2 %, E3 0.6 px at most, E14 0.9 px;
+    E9 passes (0.15 px, the focal length); E25 passes (0.57 px). Four starts reached the best
+    misfit, within 0.67 px of each other.
+  - The check of the fixed numbers found 7 invisible changes where it expected 5, and 2 of them
+    among the fitted numbers. With the corrector off,
+    the corrector's top and bottom have no effect. The other two changes, along x and y, move the
+    four projector lenses and the camera to one side by the same distance, with the offsets of
+    CLA1 and CLA2. Tested with 10 um: no centre moves by more than 1e-12 px, in the fit and kept
+    back. The allowed errors of the lens centres hold them in the fit. The earlier fits chose
+    the corrector on (-1) for the same hidden column, so this case did not show.
+  - Numbers that are not the microscope's: the objective's gap 0.0011 mm (start 0.0278; a start
+    that ended at 515 has 0.12 mm and predicts within 0.67 px), and CLA1's pivot planes at -1654
+    and 758 mm. Without the focus series the gap is loose. The best corrector-on start ended at
+    517, so the margin for "off" is small.
+  - E16's text now names E1, E2, E3 and E14.
+- The corrector held off (the principal, 2026-11-24: "lets just always assume the corrector is
+  off actually - let's make that known - so then we don't have to worry about it"). The fit runs
+  36 starts, all with the corrector off, and gives the same result: misfit 474, E1 to E14, E9
+  and E25 pass. The gauge check asserts 7 invisible changes, 2 of them among the fitted numbers,
+  as above. The notebook takes about 5 minutes on the GPU.
+- The rehearsal of `centre_beam.py` sets ShiftBal and TiltBal to the first line of the fitted
+  recording. With the simulated NEOARM's own balances, CLA1 moved the beam differently, and the
+  beam ended 18.8 px off (E4 failed). With the recording's balances it ends 2.4 px off, and E4
+  passes (2026-11-24).
+- Fresh-agent review of the day's changes (2026-11-24). GlaserLens was checked against a separate
+  integration of the ray equation, and its tests pass. The review found stale text and numbers:
+  the focusing factors (1.55 to 2.0, IL1 not fixed by the recording), the balance scale (124 um
+  per unit, where the text said 175 um), the notebook's run time and gauge list, M4, M13, U5,
+  R23, and the CL3 step of the aperture script. These are corrected. Open: the E9 refit with CL1
+  moved ends at a misfit of 462, below the best fit's 474. Either CL1's position fits a little
+  better elsewhere, or the stop rule ends the best fit about 2.5 % early. The predictions agree
+  within 0.02 px. Answered by the E12 check below: CL1's position fits better elsewhere.
+  - `neoarm_fit.json` now also holds `cm_half_width`, `cm_focusing` and `olf_excitation_per_dac`,
+    which `alignment_window.ipynb` reads.
+- E12 checked (2026-11-24). In a scratch copy of the fit notebook, CL1's position was made a
+  fitted number. Moving it from the held numbers to the fitted numbers took six edits. Two are in
+  the two lists. The other four are the line in `column` that places CL1, an allowed error of
+  10 mm for it, and its entries in the two check tables of held numbers (`names_of_fixed` and
+  `plausible`). Nothing else changed, and the notebook ran through. So E12 holds in spirit, but
+  not to its letter ("the list of static components and the list of fitted values only").
+  The principal chose to reword E12 to these four places and the two check tables. Reworded, E12
+  passes (2026-11-24).
+  - With CL1 fitted, the best fit ends at a misfit of 395, against 474 with CL1 held. CL1 ends
+    38.7 mm below the drawing's position. The best start changed from kicks -1 to kicks +1, both
+    with mirror -1. E1, E2, E3, E14, E9 and E25 pass. The kept-back MAG centres miss by 0.12 px
+    rms. So the open E9 point is answered: CL1's position fits better elsewhere. The stop rule is
+    not the reason. The repository's notebook still holds CL1 at the drawing.
 - Corrector test (the principal: "we also need to be careful that our assumptions about the
   corrector have zero effect on our ability to model the real microscope, if the corrector is on
   or off", 2026-11-22). `HIDDEN["corrector"]` ("minus one" as before, identical). Running: three
