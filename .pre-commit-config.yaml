@@ -21,4 +21,4 @@ repos:
     name: comments follow the readable-python skill
     entry: python .claude/skills/readable-python/scripts/check_comments.py
     language: system
-    files: ^examples/neoarm/.*\.(py|ipynb)$
+    files: ^examples/microscope_inversion/.*\.(py|ipynb)$

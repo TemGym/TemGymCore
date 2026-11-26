@@ -25,8 +25,8 @@ puts any function `whole_column(console, voltage_v)` behind a real console's len
 `record_console_tables.py` saves). `console` holds every lens's DAC value (with its hysteresis lag) and every
 deflector's DAC pair; the function returns the TemGym components from the source to the camera and the beam at the
 source. Every lens and deflector may then be changed (IS1, IS2, PLA, CL1, CM, ...); selecting a row sets IL1-IL3 and
-PL1, selecting a spot sets CL1, CL3 and CM. Used by
-[`examples/microscope_inversion/neoarm_predictor_offline.ipynb`](../../../examples/microscope_inversion/neoarm_predictor_offline.ipynb).
+PL1, selecting a spot sets CL1, CL3 and CM. The simulated NEOARM,
+[`examples/microscope_inversion/scripts/simulated_neoarm.py`](../../../examples/microscope_inversion/scripts/simulated_neoarm.py), is built this way.
 
 or, for an unmodified script that does `from PyJEM import TEM3, detector`:
 
@@ -37,11 +37,10 @@ with install(microscope):
     import my_pyjem_script
 ```
 
-The virtual NEOARM's file, [`examples/virtual_neoarm/virtual_neoarm.json`](../../../examples/virtual_neoarm/virtual_neoarm.json),
-is designed, not fitted, by [`design_projector.py`](../../../examples/virtual_neoarm/design_projector.py): a plausible objective, IL1-IL3 and PL1 with a lens table solved so every MAG row is in focus at its labelled magnification and every DIFF row has its labelled camera length; lenses a micron off the axis and a small hysteresis; the real NEOARM's CLA1/CLA2 response and camera. It is used by the scripts in
-[`examples/microscope_inversion/at_the_microscope/`](../../../examples/microscope_inversion/at_the_microscope/) (run with `--simulated`).
-Its TEM-mode condenser, [`examples/virtual_neoarm/condenser.json`](../../../examples/virtual_neoarm/condenser.json), is designed (not fitted)
-by [`design_condenser.py`](../../../examples/virtual_neoarm/design_condenser.py) and loaded with `from_file(..., condenser_path=...)`.
+The virtual NEOARM's file, [`tests/data/virtual_neoarm/virtual_neoarm.json`](../../../tests/data/virtual_neoarm/virtual_neoarm.json),
+is designed, not fitted (its design script is in the git history before 2026-11-24): a plausible objective, IL1-IL3 and PL1 with a lens table solved so every MAG row is in focus at its labelled magnification and every DIFF row has its labelled camera length; lenses a micron off the axis and a small hysteresis; the real NEOARM's CLA1/CLA2 response and camera. The tests use it.
+Its TEM-mode condenser, [`tests/data/virtual_neoarm/condenser.json`](../../../tests/data/virtual_neoarm/condenser.json), is designed (not fitted)
+and loaded with `from_file(..., condenser_path=...)`.
 
 ## What is modelled
 

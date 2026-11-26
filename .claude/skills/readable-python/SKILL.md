@@ -24,6 +24,10 @@ naming). `ruff` settles formatting; do not argue with it.
    `camera_length_m`, `kick_px_per_dac`, `cl3_dac`. No `tmp`, `data2`, `res`, `helper`,
    `process`, `handle`. Loop letters `i`, `j`, `k` and the field's symbols (`f`, `z`, `theta`)
    are fine.
+   A name for a list, a collection or a step says what it holds or does, in the words of a
+   microscopist. `MAG_SELECTORS` says more than `ROWS`, `VALUES_TO_RESET` more than
+   `CHANGES`, and `values_at_start` more than `start`. Software words such as `snapshot`,
+   `adapter`, `endpoint`, `handler`, `manager` and `normalized` give way to plain ones.
 4. **Every literal number has a name or a comment with its source**: measured (where, when),
    from a document (which), or chosen (why this and not ten times more).
 5. **One way to do each thing.** Use what the file and the library already use; look before
@@ -49,6 +53,11 @@ Never write:
 - section banners of dashes or equals signs; a blank line and one plain sentence do it;
 - a comment on every line; most lines need none;
 - hedges and praise (`# simple helper`, `# robust`, `# note that`, `# importantly`).
+- the IDs of the design documents (`E10`, `R15`, `Q20`, `stage 8`) and dates, in comments,
+  docstrings and printed text of a script; say the plain reason, and keep a date only where
+  it is the source of a number;
+- a range of numbers that the comment does not explain: `range(9, 25)` needs "magnification
+  selectors 9 (X15k) to 24 (X500k)".
 
 ### How a comment is worded
 

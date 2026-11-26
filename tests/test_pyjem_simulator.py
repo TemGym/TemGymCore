@@ -344,7 +344,7 @@ def test_a_file_of_electromagnetic_lenses_shows_a_beam_shift_where_temgym_puts_i
 
 
 # ------------------------------------------------------------------------------------------------ the condenser
-VIRTUAL_NEOARM = Path(__file__).parents[1] / "examples" / "virtual_neoarm"
+VIRTUAL_NEOARM = Path(__file__).parent / "data" / "virtual_neoarm"
 
 
 def virtual_condenser():
@@ -631,6 +631,38 @@ def test_the_ht_wobbler_moves_the_high_tension_at_every_frame(scope):
     assert voltages == [scope.ht_v + 50.0, scope.ht_v - 50.0] * 2
     scope.ht_wobbler = False
     assert scope.beam_voltage_v() == scope.ht_v
+
+
+def test_the_a2_wobbler_reaches_the_hidden_optics_and_changes_side_at_every_frame():
+    """GUN3.SetA2Wobbler keeps the switch. While it is on, the console of the hidden optics has
+    A2Wobble at +1 and -1 in turn, one per frame; off, it has 0."""
+    row = dict(mag=[40000, "X", "X40k"], IL1=41782, IL2=24862, IL3=35544, PL1=64000, OLc=45818, OLf=39269)
+    tables = dict(rows=dict(MAG=[row], DIFF=[]),
+                  spot_alpha=[dict(spot=s, alpha=1, CL1=26112, CL3=33000, CM=26624) for s in (0, 1)])
+
+    def whole_column(console, voltage_v):
+        return [Plane(z=1.0)], 0.0, np.zeros(4), np.diag([1e-3 ** 2] * 2 + [1e-12] * 2)
+
+    scope = SimulatedMicroscope.from_console(tables, whole_column, alpha=1, camera=SMALL_CAMERA, spot=1,
+                                             ray_sample_power=8)
+    TEM3, _ = scope.pyjem()
+    gun = TEM3.GUN3()
+    sides = []
+
+    def side_of_next_frame():
+        sides.append(dict(scope.physical_setting().console)["A2Wobble"])
+        scope.acquire()
+
+    side_of_next_frame()
+    gun.SetA2Wobbler(1)
+    assert scope.a2_wobbler is True
+    for _ in range(3):
+        side_of_next_frame()
+    gun.SetA2Wobbler(0)
+    side_of_next_frame()
+    assert sides == [0.0, 1.0, -1.0, 1.0, 0.0]
+    with pytest.raises(Exception):
+        gun.SetA2Wobbler(2)
 
 
 def test_a_wave_frame_and_a_ray_frame_agree_in_flux_and_centre(scope):

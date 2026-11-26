@@ -104,7 +104,8 @@ print(width)  # about 3.9e-05 m: the 40 um square, imaged 1:1
 ## Going further
 
 - [`examples/microscope_inversion/`](https://github.com/TemGym/TemGymCore/tree/main/examples/microscope_inversion):
-  calibrate a TEM projection system from beam shifts and tilts, rehearsed on a virtual PyJEM-driven microscope.
+  fit a model of the JEOL NEOARM's column to recordings of beam centres and sizes, with the scripts
+  that align the microscope and record it through PyJEM, rehearsed on a simulated NEOARM.
 - [Contributing](https://github.com/TemGym/TemGymCore/blob/main/CONTRIBUTING.md).
 
 ## Citing

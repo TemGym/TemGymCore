@@ -47,12 +47,11 @@ docs/generated/
 
 # Old example outputs, kept locally only (their code is on branch park/before-cleanup-2026-11-09)
 archive/
-# Rehearsal recordings and fits (rerun the notebook to make them)
-examples/microscope_inversion/output/
-examples/microscope_inversion/at_the_microscope/output/
 
 # A separate repository with a bundled copy of PyJEM. It must not be committed here.
 /jemwrap/
 
-# Recordings of the scripts in examples/neoarm
-examples/neoarm/output/
+# Frames that the scripts in examples/microscope_inversion save
+examples/microscope_inversion/output/
+# Real data of the earlier NEOARM sessions, kept on this disk only (examples/microscope_inversion/data)
+examples/microscope_inversion/data/
