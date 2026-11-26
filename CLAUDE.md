@@ -25,8 +25,3 @@ DRAFT for David to edit. Rules here load in every session.
 - A change of more than a few hundred lines is reviewed by an agent that did not write it
   before it is handed over.
 - Commit only when asked.
-
-## Do not touch
-
-- `examples/microscope_inversion/neoarm_forward.py`, `neoarm_forward.ipynb`,
-  `neoarm_predictor.ipynb` (another agent's files).

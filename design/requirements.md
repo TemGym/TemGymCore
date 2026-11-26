@@ -40,7 +40,8 @@ are in `examples.md`. Users are in `stakeholders.md`.
 - R8 `[answered]` 2026-11-24 `examples/microscope_inversion/` holds a model notebook
   (`neoarm_model.ipynb`), an offline rehearsal (`neoarm_predictor_offline.ipynb`) and
   recording scripts. The principal finds the code hard to read (wrappers, a `scope`
-  object). Source: sessions of 2026-11-18 and 2026-11-19.
+  object). Source: sessions of 2026-11-18 and 2026-11-19. On 2026-11-24 these files were
+  removed, and the new work took the folder's name (B1); git history keeps them.
 - R9 `[unknown]` Prior art outside this project has not been searched.
 
 ### 1.3 Benefits
@@ -102,7 +103,8 @@ See `stakeholders.md`.
   NEOARM of 2026-11-24, no. E9 refits with each held number moved by its plausible error, by
   continuation, and the kept-back predictions move by 0.15 px at most. E25 checks settings
   outside the recorded range, with the projector lenses 3000 units off, and they move by 0.57 px
-  at most. The real NEOARM may differ (U1).
+  at most. On the recording of 2026-11-25, after the whole alignment, these are 0.11 px and 0.42
+  px. The real NEOARM may differ (U1).
 - U4 `[answered]` The model must be clear about which components are static and which
   change. The model must not depend on things that cannot be known at the real microscope.
   The principal wants a round of questions on how the TemGym model is represented before
@@ -143,8 +145,9 @@ See `stakeholders.md`.
   various settings (the console JSON, read with `record_console_tables.py`). The fitted
   model uses this data for the MAG focus and the mean scale of MAG and DIFF (M11).
 - R31 `[answered]` The engineering drawing of the column is a loose guide to start from.
-  `[record]` It is `examples/virtual_neoarm/neoarm_column_diagram.png`, with positions read
-  by hand in `neoarm_column_diagram.json`.
+  `[record]` It is `neoarm_column_diagram.png`, with positions read by hand in
+  `examples/microscope_inversion/neoarm_column_diagram.json`. The picture is kept on this disk
+  only, in `examples/microscope_inversion/data/virtual_neoarm/`.
 
 ### Watching the microscope with jemwrap
 
@@ -178,6 +181,8 @@ See `stakeholders.md`.
 - J13 `[answered]` 2026-11-24 What stage 4 built (2026-11-19), on branch `control` of the jemwrap
   repository: `jemwrap.control` with `read_value`, `set_value`, `settable_snapshot`,
   `restore` and `take_frame`; a write path in the endpoint table; `MicroscopeMonitor.poll_now`.
+  On 2026-11-24 `settable_snapshot` became `read_values` and `restore` became
+  `reset_to_start` (the principal asked for plain names).
   Every settable key ran on the simulated NEOARM and on the offline PyJEM. No setter has
   run on a real microscope.
   On 2026-11-22 the settable list gained the condenser and objective stigmators (CLs, OLs),
@@ -196,7 +201,7 @@ See `stakeholders.md`.
     console tables of 2026-11-17 (`SELECTOR_ROWS` in `jemwrap.control`);
   - the `control` branch goes to jemwrap's author as a pull request if the author reviews on
     GitHub, otherwise as a patch file. The agent does not push it (J10).
-- J15 `[answered]` The fits read small tables committed in `examples/neoarm/recordings/`,
+- J15 `[answered]` The fits read small tables committed in `examples/microscope_inversion/recordings/`,
   copied unchanged out of the recording zips (2026-11-19). The zips stay outside git as the
   raw source. A fresh checkout reruns `fit_projector_lenses.py` and `fit_condenser.py`, and
   both give the same JSON as from the zips.
@@ -350,7 +355,7 @@ See `stakeholders.md`.
   too, `[assumed]`), and rejected a fitted strength factor
   exp(a x + b x^2) as not physical.
   `[record]` Evidence of 2026-11-19 (session scratch fits, then
-  `examples/neoarm/fit_projector_lenses.py`):
+  `examples/microscope_inversion/scripts/fit_projector_lenses.py`):
   - The projector lenses turn the image by up to 2 rad, so a thin lens is not a good model.
   - On the lens changes recorded on 2026-11-10 at MAG 40k and DIFF 40 cm, the misfit was 88
     for the thin lens, 26 for Glaser's bell field, 6.7 for a generic 3-number law and 2.7
@@ -381,7 +386,7 @@ See `stakeholders.md`.
   or a grating sets it independently (U2).
   Both rulers work on the simulated NEOARM (2026-11-23): the grating's period within 1.2 % and
   the gold 111 ring within 1.3 %.
-- M13 `[answered]` 2026-11-24 The fit (`examples/neoarm/neoarm_fit.ipynb`) starts from notebook 1 and
+- M13 `[answered]` 2026-11-24 The fit (`examples/microscope_inversion/notebooks/neoarm_fit.ipynb`) starts from notebook 1 and
   fits the recording of the simulated NEOARM. It never reads the hidden numbers.
   - The fitted microscope will always be wrong in its numbers. It must predict, and its
     predictions must not depend on the values chosen for the parts that do not change (M14). A
@@ -390,11 +395,18 @@ See `stakeholders.md`.
     predicts. It does not show how a model of the wrong form fails (review of 2026-11-20).
   - The fit of 2026-11-24 fits 77 numbers and holds 7. Its misfit is 474 over the 1318 frames
     in the fit. E1, E2, E3 and E14 pass, E9 passes at 0.15 px and E25 at 0.57 px. E15 is set
-    aside with the objective lens. The history of the
-    fit is in `design/changes/neoarm-first-version.md`.
+    aside with the objective lens. On the recording of 2026-11-25, taken after the whole
+    alignment with the gun drifted and the lenses astigmatic before it, the fit ends at 341 over
+    1318 frames, from the corrector-off start (2026-11-26). E1, E2, E3, E14, E9 (0.10 px) and E25
+    (0.38 px) pass. The history of the fit is in `design/changes/neoarm-first-version.md`.
 - M8 `[answered]` Beyond M1, the first controls added from the alignment guide are the
   condenser pivot points (tilt balance and shift balance). The gun shift and tilt, the
   stigmators, the corrector beam tilt and the aperture are not in the first version.
+  `[answered]` 2026-11-25, the principal: "gun tilt and gun shift should exist, as well as
+  condenser and objective stigmator. Diff focus, we need to discuss more", then "accept all
+  leans". The alignment scripts now cover the gun (GunA1, GunA2 with the anode wobbler) and
+  both stigmators (CLs, OLs). These are alignment scripts. The fitted model has no gun and no
+  astigmatism. Examples: E27, E28.
 
 ### The condenser and spot alignment
 
@@ -423,7 +435,7 @@ See `stakeholders.md`.
   then follows the beam when the spot size changes.
 - C7 `[answered]` Another condenser deflector, at the bottom of the condenser, is sometimes
   used and cannot be controlled. It is ignored for now.
-- C8 `[answered]` 2026-11-24 On 2026-11-19 `examples/neoarm/fit_condenser.py` fitted CL1, CL3 and CM as
+- C8 `[answered]` 2026-11-24 On 2026-11-19 `examples/microscope_inversion/scripts/fit_condenser.py` fitted CL1, CL3 and CM as
   `PolePieceLens` components (M10) to the focus curve and the parallel settings at alpha 1.
   - The beam size follows the focus curve within 2 % from MAG 30k to 500k. At MAG 40k the
     model gives 60.8 px against the measured 59.8 px.
@@ -761,3 +773,51 @@ Status of 2026-11-23 (the principal's review):
   remainder. What would resolve it: a script that sets the diffraction focus before the shift
   balance, or one that separates the two by their dependence on the wobble. The alignment guide
   has the same order question. Deferred with the item above, owner the principal.
+- How the real balances act `[unknown]` 2026-11-24. The principal: "the beam can move off the
+  screen as it's adjusted ... the beam oscillates about a central point flips back and forth and
+  as the values are adjusted the beam can move - and we repeat until it's stationary." JEOL's
+  manuals say that a balance sets the ratio of the currents in the upper and lower deflector
+  coils, and "If the spot moves off the screen, reduce the magnification and continue adjusting"
+  (JEOL 2100 manual). No source says whether a balance moves the beam with the wobbler off.
+  Then the principal: "Do you think it's possible to have a static algorithm that is not too
+  complicated and can handle this whatever is happening? I believe so", and "let's do it in the
+  notebook". So `set_balance` makes no assumption about it: it measures the swing as a
+  difference of two frames, steps along the measured slope and halves its step after a step
+  that does not help. `notebooks/balance_versions.ipynb` rehearses it on six versions of the
+  balance (E29). What would resolve it: a short measurement at the NEOARM that steps TiltBal
+  and ShiftBal with the wobbler off and on, and watches an x wobble for a swing along y (the
+  console's ANGLE BALANCE, which jemwrap cannot set). Owner the principal, at the first session.
+- The gun, the stigmators and the centring `[answered]` 2026-11-25, the principal: "accept all
+  leans". The decisions:
+  - The simulated NEOARM gets hidden errors of the gun and astigmatism of the condenser and the
+    objective in its default column. The recording is taken again after the whole alignment,
+    and notebook 2 fits it again.
+  - jemwrap gains the anode wobbler (`gun.a2_wobbler`, `GUN3.SetA2Wobbler`) as a write-only
+    value, as the HT wobbler is. reset_to_start switches it off if the script set it and listed
+    it among its values to reset. gun_alignment.py lists it.
+  - Only the objective stigmator comes back from the objective lens. The objective's focus and
+    its focus series stay set aside (E15).
+  - One shared routine, `bring_to_zero`, sets any deflectors so that a measured vector goes to
+    zero. The gun, the stigmators and the centring use it. `centre_beam.py` takes the model's
+    step first and then measured steps (E30).
+  - The specimen for the objective stigmator was to be gold particles on amorphous carbon,
+    built from TemGym's parts. `[assumed]` The Thon rings of amorphous carbon need a defocus of
+    several micrometres, and the simulated objective does not follow OLf that far (the item
+    above on how focus moves a tilted beam). So `stigmators.py` measures the objective's
+    astigmatism from the shadow of a converged beam through a small defocus, and no specimen
+    was built. Whether this method works on the real NEOARM is to be checked there, against
+    the FFT of a carbon film.
+- Which of GunA1 and GunA2 is the gun's shift `[unknown]` 2026-11-25. The simulated NEOARM takes
+  GunA1 as the shift and GunA2 as the tilt (the guide's GUN1 and GUN2). `gun_alignment.py`
+  changes both together, so it works either way. What would resolve it: one look at the
+  NEOARM, a step of GunA1 with the anode wobbler on. Owner the principal.
+- The corrector in the condenser's start values `[answered]` 2026-11-26 (the principal: "I want
+  us to figure out why it can't work with the corrector off. Please fix that."). `fit_condenser.py`
+  holds the corrector off, as both notebooks do. It meets every parallel setting of the real NEOARM
+  within 100 CL3 units (misfit 3.3). With the corrector imaging its top onto its bottom, it misses
+  them by 600 to 3000 units (misfit 99.8), so the recordings favour free space over that one
+  alternative. Notebook 2 failed from this start because its first
+  steps bent the lenses to move a beam that landed hundreds of pixels off. With a first stage that
+  fits the deflectors, the camera's shift, the condenser strengths and the source's spread, 10 of
+  18 starts reach the best misfit, from this start on the simulated recording of 2026-11-25. The bores of CL1 and CM still end at their floor of 1 mm.
+  They are start values only.

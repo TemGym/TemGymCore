@@ -160,8 +160,9 @@ class PhysicalSetting:
     aperture : tuple of int, optional
         With a condenser: the condenser aperture's hole (0 = none) and its Apt3 position x, y.
     console : tuple of (str, value), optional
-        With :attr:`OpticalTruth.whole_column`: every lens's (effective) DAC value, every deflector's DAC pair and
-        ``CondenserAperture``: the condenser aperture's hole and its Apt3 position (x, y).
+        With :attr:`OpticalTruth.whole_column`: every lens's (effective) DAC value, every deflector's DAC pair,
+        ``CondenserAperture``: the condenser aperture's hole and its Apt3 position (x, y), and ``A2Wobble``: the
+        side of the anode wobbler, +1 or -1 while it is on and 0 while it is off.
     """
 
     voltage_v: float
@@ -305,8 +306,8 @@ class SimulatedMicroscope:
         """A simulated microscope from a ground-truth file, at its power-on state at ``ht_v``.
 
         With ``condenser_path``, a second file (JSON) describing the TEM-mode condenser
-        (:meth:`~temgym_core.pyjem_simulator.condenser.Condenser.from_dict`; written by
-        ``examples/virtual_neoarm/design_condenser.py``), the beam starts at the source and goes through the
+        (:meth:`~temgym_core.pyjem_simulator.condenser.Condenser.from_dict`; for example
+        ``tests/data/virtual_neoarm/condenser.json``), the beam starts at the source and goes through the
         condenser and the objective's front field (the file's objective, an ElectromagneticLens, mirrored); the
         file's ``beam`` and ``beam_size`` (the beam at the specimen) are then not needed or used, and the beam current
         is the condenser source's.
@@ -560,6 +561,11 @@ class SimulatedMicroscope:
         # continuously.
         self.ht_wobbler = False
         self.ht_wobble_sign = 1
+        # GUN3.SetA2Wobbler switches this. While it is on, the console that the hidden optics see has
+        # "A2Wobble" at +1 and -1 from one camera frame to the next, and 0 while it is off. The hidden
+        # optics decide what the anode's wobble does to the beam.
+        self.a2_wobbler = False
+        self.a2_wobble_sign = 1
         self.aperture_kind = CONDENSER_APERTURE
         self.exp_kind = 0
         self.apertures = {kind: {"size": 0, "position": list(APERTURE_HOME)} for kind in APERTURE_KINDS}
@@ -737,8 +743,9 @@ class SimulatedMicroscope:
             # The condenser aperture's hole (0 = none) and its Apt3 position, for hidden optics that have one.
             aperture = self.apertures[CONDENSER_APERTURE]
             condenser_aperture = (("CondenserAperture", (float(aperture["size"]), *map(float, aperture["position"]))),)
+            a2_wobble = (("A2Wobble", float(self.a2_wobble_sign if self.a2_wobbler else 0)),)
             return PhysicalSetting(voltage_v=self.beam_voltage_v(), projector_controls=(), specimen_kick=(),
-                                   console=lenses + deflectors + condenser_aperture)
+                                   console=lenses + deflectors + condenser_aperture + a2_wobble)
         for name in UNMODELLED_LENSES:
             if self.lens_dac(name) != NEUTRAL_DAC:
                 reasons.append(f"{name} is not modelled and must stay at {NEUTRAL_DAC}")
@@ -940,4 +947,6 @@ class SimulatedMicroscope:
             expected = self.expected_image(self.physical_setting(), binning, camera) * incident
         if self.ht_wobbler:                      # the next frame sees the other side of the wobble
             self.ht_wobble_sign = -self.ht_wobble_sign
+        if self.a2_wobbler:
+            self.a2_wobble_sign = -self.a2_wobble_sign
         return model.expose(expected[y:y + height, x:x + width], self.rng, detector["frames"])

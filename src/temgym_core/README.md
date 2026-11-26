@@ -2,8 +2,8 @@
 
 The microscope work starts at
 [examples/microscope_inversion](../../examples/microscope_inversion/README.md): scripts run at the NEOARM
-through PyJEM (rehearsed on the [simulated microscope](pyjem_simulator/README.md)), the recordings they made, and a
-notebook that fits TemGym's lenses to them. The lens model is part of that
+through PyJEM (rehearsed on the [simulated microscope](pyjem_simulator/README.md)), the recordings they made, and
+the notebooks that fit TemGym's lenses to them. The lens model is part of that
 experiment, built from TemGym components. [ARCHITECTURE.md](../../ARCHITECTURE.md) has the rules
 that keep the package understandable.
 

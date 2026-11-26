@@ -1,0 +1,19 @@
+{
+ "source": "fit_condenser.py: CL1 and CL3 fit to beam_per_magnification.zip (2026-11-10) and the parallel settings of calimages.zip, CM at 26624 (alpha 1)",
+ "units": "lengths along the axis in L; source size in metres; spread in metres per L",
+ "misfit": 3.316895022237539,
+ "note": "The data do not determine source_size; the fit drives it to zero.",
+ "ampere_turns_per_dac": 0.08115656590774598,
+ "pole_gap": {
+  "CL1": 0.02881372719054585,
+  "CL3": 0.04648034318584816,
+  "CM": 0.08495430018381978
+ },
+ "bore_radius": {
+  "CL1": 0.0013912609573461887,
+  "CL3": 0.010998024730710671,
+  "CM": 0.0013906209653544576
+ },
+ "source_size": 9.289805737844909e-137,
+ "source_spread": 7.088902144514807e-05
+}

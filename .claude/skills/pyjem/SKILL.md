@@ -14,24 +14,23 @@ microscope.
 
 Scripts handle the microscope through jemwrap (`jemwrap/`, a separate repository with its own
 copy of PyJEM). jemwrap spaces every call to the microscope by at least 0.1 s, refuses values
-that a script must not change, and restores the start values. The principal decided this on
+that a script must not change, and sets the start values back. The principal decided this on
 2026-11-19 (requirements J7 to J12).
 
 ## Read first
 
 1. The "Control" section of `jemwrap/requirements.md`: the five functions and the values a
    script may set (`SETTABLE` in `jemwrap/src/jemwrap/control.py`).
-2. The pattern below and `examples/neoarm/cla1_kicks.py`, the same script as a file that runs.
-3. `examples/neoarm/simulated_neoarm.py`: the simulated NEOARM behind PyJEM's names.
+2. The pattern below. `examples/microscope_inversion/scripts/centre_beam.py` is a whole
+   script built the same way.
+3. `examples/microscope_inversion/scripts/simulated_neoarm.py`: the simulated NEOARM behind
+   PyJEM's names.
 4. The `readable-python` skill. Its rules for code and comments apply here.
-
-Do not use `examples/microscope_inversion/at_the_microscope/neoarm.py` or the scripts that use
-its `Neoarm` object as a pattern. They have the wrappers that this skill removes.
 
 ## Rules
 
 1. **Handle the microscope with jemwrap's five functions.** `read_value`, `set_value`,
-   `settable_snapshot`, `restore` and `take_frame` from `jemwrap.control`. Each takes the
+   `read_values`, `reset_to_start` and `take_frame` from `jemwrap.control`. Each takes the
    monitor and a key that names the value as PyJEM does: `"deflectors.CLA1"` is
    `Def3.GetCLA1` and `Def3.SetCLA1`, and `"lens.CL3"` is CL3 under free lens control. Do not
    call a PyJEM setter in a script.
@@ -95,13 +94,15 @@ jemwrap does the checks that every script needs. It refuses a key that is not se
 value outside the type and range of the endpoint table, before any call to the microscope. Do
 not repeat these checks in the script. The checks that the script does:
 
-1. **Keep the start.** At the start, take `start = settable_snapshot(monitor)` for the
-   restore. Read each start value that the steps need with `read_value` into a plain variable
-   with a plain name, such as `cla1_x_start`.
-2. **Put the microscope back.** The steps are inside `try:` and `restore(monitor, start)` is
-   inside `finally:`. `restore` sets back each value that changed, and switches off free lens
-   control for each lens that was not under it at the start. A script that stops on an error
-   or on Ctrl-C leaves the microscope as it found it.
+1. **Keep the start.** At the start, take
+   `values_at_start = read_values(monitor, VALUES_TO_RESET)`. `VALUES_TO_RESET` names each
+   value that the script changes, and no other. Read each start value that the steps need with
+   `read_value` into a plain variable with a plain name, such as `cla1_x_start`.
+2. **Put the microscope back.** The steps are inside `try:`, and
+   `reset_to_start(monitor, values_at_start)` is inside `finally:`. `reset_to_start` sets back
+   each value that changed. It switches off free lens control for each lens that was not under it
+   at the start. A script that stops on an error or on Ctrl-C leaves the microscope as it found
+   it.
 3. **Set a lens from below.** Set the lens to 2000 units below the value, then to the value,
    with two `set_value` lines. The lens then has the same magnetic history each time.
 4. **Do not touch what the task does not need.** jemwrap does not let a script move the
@@ -119,8 +120,7 @@ frameworks.
 """Measure how far CLA1 moves the beam at MAG 40k.
 
 The script changes CLA1 only. It saves five SightX frames and the CLA1 values to cla1_kicks.npz.
-At the end, also after an error or Ctrl-C, it sets every value that a script may change back to
-its value at the start.
+At the end, also after an error or Ctrl-C, it sets CLA1 back to its value at the start.
 """
 import time
 
@@ -133,22 +133,26 @@ if SIMULATED:
 from PyJEM import TEM3, detector, sightx
 
 from jemwrap import MicroscopeMonitor, PyJEMAdapter
-from jemwrap.control import read_value, restore, set_value, settable_snapshot, take_frame
+from jemwrap.control import read_value, read_values, reset_to_start, set_value, take_frame
 
-adapter = PyJEMAdapter(connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx)
+adapter = PyJEMAdapter(
+    connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx
+)
 # jemwrap spaces the calls to the real NEOARM by 0.1 s. The simulated NEOARM needs no spacing.
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
 
-# A kick of 200 units moves the beam about 40 px at MAG 40k (recording of 2026-11-12).
+# A kick of 200 units moves the beam about 40 px at MAG 40k (measured on the real NEOARM).
 KICKS_DAC = (-400, -200, 0, 200, 400)
-# The wait after each change of CLA1, before a frame. This time is a choice. No measurement gives it.
+# The wait after each change of CLA1, before a frame. This time is a choice.
 SETTLE_S = 0.2
 # The simulated NEOARM has no time to settle, so a rehearsal does not wait.
 if SIMULATED:
     SETTLE_S = 0.0
 
-# Every value that a script may change, for the restore at the end.
-start = settable_snapshot(monitor)
+# VALUES_TO_RESET holds every value that this script changes. reset_to_start sets them back at
+# the end.
+VALUES_TO_RESET = ("deflectors.CLA1",)
+values_at_start = read_values(monitor, VALUES_TO_RESET)
 # jemwrap gives DAC values as unsigned 16-bit numbers. Plain integers can go below zero in a sum.
 cla1_x_start, cla1_y_start = (int(dac) for dac in read_value(monitor, "deflectors.CLA1"))
 frames = []
@@ -160,8 +164,8 @@ try:
         time.sleep(SETTLE_S)
         frames.append(take_frame(monitor))
 finally:
-    print("every value that a script may change -> its value at the start")
-    restore(monitor, start)
+    print("every value that the script changed -> its value at the start")
+    reset_to_start(monitor, values_at_start)
 
 np.savez("cla1_kicks.npz", frames=np.array(frames), kicks_dac=KICKS_DAC,
          cla1_start=(cla1_x_start, cla1_y_start))
@@ -173,6 +177,6 @@ microscope, install it the same way.
 ## Before handing over
 
 - Run the script on the simulated microscope. Report the command and the output.
-- List every `set_value` call, and say that `restore` in `finally:` covers it.
+- List every `set_value` call, and say that `reset_to_start` in `finally:` covers it.
 - List every function in the script with the number of places that call it.
 - Say which of the safety checks the script has and which do not apply.

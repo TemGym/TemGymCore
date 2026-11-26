@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - The simulated microscope answers the PyJEM calls that jemwrap reads. `install()` registers
   `PyJEM.sightx` (and `PyJEM.offline.sightx`) with the same `Detector` calls. `detector.set_ip`,
   `EOS3.GetAlphaSelectorEx` and `Detector3.GetScreen` / `SetScreen` exist.
+- The simulated microscope has the anode (A2) wobbler of PyJEM's `GUN3.SetA2Wobbler`. While it is
+  on, the console that `whole_column` receives has `A2Wobble` at +1 and -1 in turn, one per camera
+  frame, and 0 while it is off. The hidden optics decide what the wobble does to the beam.
 - `GlaserLens`: a magnetic lens with Glaser's bell-shaped field, set by its half-width.
   Excitation is `turns * current` and the image rotation is `Rc * NI`, as for `PolePieceLens`.
   Its centre-to-centre ray map is Glaser's closed formula, exact at any excitation, so the lens

@@ -401,14 +401,19 @@ class HT3(_Accessor):
 
 
 class GUN3(_Accessor):
-    """The gun's HT wobbler switch. While it is on, the simulated high tension moves by the
-    microscope's ``ht_wobbler_v`` up and down, changing side at every camera frame."""
+    """The gun's HT and anode (A2) wobbler switches. While the HT wobbler is on, the simulated high
+    tension moves by the microscope's ``ht_wobbler_v`` up and down, changing side at every camera
+    frame. The anode wobbler changes side in the same way, and the hidden optics give its effect."""
 
     _kind = ErrorTypeKind.GUN
 
     def SetHtWobbler(self, sw):
         """Switch the HT wobbler on (1) or off (0)."""
         self._scope.ht_wobbler = bool(self._choice(sw, (0, 1), "sw"))
+
+    def SetA2Wobbler(self, sw):
+        """Switch the anode (A2) wobbler on (1) or off (0)."""
+        self._scope.a2_wobbler = bool(self._choice(sw, (0, 1), "sw"))
 
 
 # ----------------------------------------------------------------- apertures

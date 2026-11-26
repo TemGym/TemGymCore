@@ -251,7 +251,7 @@ and `../examples.md`.
   the jump between below and above into DAC units along the 300-unit step. On the simulated
   NEOARM: lag 150.0 DAC units for every lens (150.1 for CL1), the simulator's 150; jumps 1.2 px
   (PL1) to 25.0 px (CL3); routes repeat within 0.01 px. 30 frames.
-- Stage 11 (2026-11-22). New `examples/neoarm/README.md`: the order of the files, how to rehearse,
+- Stage 11 (2026-11-22). New `examples/microscope_inversion/README.md`: the order of the files, how to rehearse,
   the words used, what to expect, what this version does not do.
   - Hallway test (a fresh agent with the README alone): the scripts' numbers matched the README
     (centre_beam 84 to 2.1 px, lags 150.0, shift balance 0.1 px). Answered: notebook 2 now says
@@ -303,7 +303,7 @@ and `../examples.md`.
     (|illumination x transmission|^2, magnified) by 3.9 % of its peak with 16 129 beamlets and
     0.8 % with 65 025: it converges as the sampling grows. 1.9 to 2.2 ms per 256 x 256 image.
     Defocus up to 4 um changes little, as expected against a Talbot length of about 42 um.
-    Figure: examples/neoarm/figures/cross_grating_gaussian_beams.png.
+    Figure: examples/microscope_inversion/figures/cross_grating_gaussian_beams.png.
   - Restoring the parked evaluate.py had dropped `ray_image`, which the simulated microscope
     imports; put back. 443 tests that touch the renderer, Gaussian evaluation and the simulator
     pass on the GPU.
@@ -535,7 +535,7 @@ and `../examples.md`.
     about 1000 units of the unbalanced CLA2, about 30 mrad of beam tilt: a false pass. The guide
     centres the gun and condenser before this step (gun tilt and shift, spot alignment), steps
     that have no script yet.
-- Alignment notebook `examples/neoarm/alignment.ipynb` (source built from scratch
+- Alignment notebook `examples/microscope_inversion/notebooks/alignment.ipynb` (source built from scratch
   `alignment.py`; the guide's sections quoted at build time). First pass ran: aperture, tilt and
   shift balance, HT centre shown failing with the reason. The second pass stopped:
   centre_aperture.py's CLA1 centring asked for a value of 203853.
@@ -791,6 +791,123 @@ and `../examples.md`.
     with mirror -1. E1, E2, E3, E14, E9 and E25 pass. The kept-back MAG centres miss by 0.12 px
     rms. So the open E9 point is answered: CL1's position fits better elsewhere. The stop rule is
     not the reason. The repository's notebook still holds CL1 at the drawing.
+- One folder (2026-11-24, the principal: "can we find a way to just have one microscope
+  inversion folder? ... I only want what has been done and what is needed"). The new work moved
+  from `examples/neoarm/` to `examples/microscope_inversion/`, which held the old version.
+  - Removed, kept in git history: the old version's notebooks, its `at_the_microscope/` scripts
+    and `results/`, `examples/virtual_neoarm/` with its design scripts and drawing fit, the
+    hysteresis scripts, `cla1_kicks.py`, and six simulated recordings that no notebook reads.
+    The rule in CLAUDE.md that protected another agent's files went with them.
+  - Moved: the console tables to `recordings/console_tables_2026-11-17.json` and the drawing's
+    positions to `neoarm_column_diagram.json`, both in the folder. The virtual NEOARM's two
+    files went to `tests/data/virtual_neoarm/`, because the simulator's tests read them.
+  - Kept on this disk only, in the ignored `data/` folder: the real frames and zips of the
+    sessions of 2026-11-10 to 2026-11-18, the drawing's picture, and a patch of the old
+    notebooks' changes that were never committed.
+  - Then (the principal: "can alignment scripts be put in one folder, notebooks in another"):
+    every script that runs at the microscope, with `microscope_functions.py`,
+    `simulated_neoarm.py` and the two start-value fits, went to `scripts/`, and the four
+    notebooks went to `notebooks/`. The recording scripts went with the alignment scripts,
+    because all of them import `microscope_functions.py` and `simulated_neoarm.py` from their
+    own folder. The scripts and notebooks read the recordings and json files from the folder
+    above them.
+- Plain names (2026-11-24, the principal: "ROWS is really vague", "Could we have a better name
+  than 'CHANGES'", "I find terms like snapshot also really vague", "I dont like so many
+  specifics"). jemwrap's `settable_snapshot` became `read_values` and `restore` became
+  `reset_to_start`; its 208 tests pass. A fresh agent then went through every script in
+  `scripts/` with the readable-python skill: `CHANGES` became `VALUES_TO_RESET`, `start` became
+  `values_at_start`, `ROWS` became `MAG_SELECTORS`, `DIFF_SELECTORS` or `RECORDED_SELECTORS`, and
+  the IDs of the design documents, dates and stories of the simulated NEOARM left the comments and
+  printed text. A comparison of syntax trees showed that no number, call or step changed. The
+  readable-python skill gained the rule on names and the rule against IDs in scripts. PyJEM
+  1.3.9 has no tilt, shift or focus wobbler, only the HT and A2 wobblers, so the balance scripts
+  keep their own wobble.
+- The gun, the stigmators, robust centring and balances (2026-11-25, the principal: "gun tilt and
+  gun shift should exist, as well as condenser and objective stigmator", "accept all leans", "Make
+  sure to use the skills to not make slop").
+  - The simulated NEOARM gained hidden errors: the gun's shift and tilt have drifted
+    (`gun_error_dac`), and the condenser and objective are astigmatic (`stigmator_error_dac`,
+    thin quadrupoles as `QuadraticPhaseShift`). The anode wobbler is a thin gun lens 0.1 m below
+    the crossover whose power alternates while it runs. The operator's CLA1/CLA2 alignment belongs
+    to the gun's right values (`GUN_RIGHT`). Without that, a corrected gun left a 20 px HT swing
+    that CLA2 could not remove. The sizes of the errors were tuned before any fit, so that each
+    error shows before its alignment. The first tries were too small: the anode wobble moved the
+    beam 0.0 px, and the condenser astigmatism gave an ellipticity of 0.01.
+  - TemGym's simulated microscope gained `GUN3.SetA2Wobbler` (console entry `A2Wobble`), with a
+    test. jemwrap gained `gun.a2_wobbler` as a write-only value, with a test (209 pass).
+  - `microscope_functions.py` gained `bring_to_zero`: it nudges deflectors, measures how a vector
+    responds, steps, and halves its step after a step that does not help. `set_balance` now
+    iterates in the same way. The old loop failed on a curved balance (11.5 px left) and on
+    turned coils, where it gave no reason.
+  - New scripts: `gun_alignment.py` (GunA1 and GunA2 together against the spot-size move and the
+    anode swing, E27) and `stigmators.py` (CLs and OLs together, E28). The objective's astigmatism
+    is measured from the shadow of a converged beam through a defocus of 200 OLf units. The FFT of
+    amorphous carbon showed texture but no Thon rings: the rings need several micrometres of
+    defocus, which the simulated objective does not follow. Two separate stigmator scripts
+    converged slowly, because each sees the other's astigmatism.
+  - `centre_beam.py` takes the model's step, then measured steps. With a response turned by 60
+    degrees and twice too strong, it ends 0.4 px off (E30).
+  - `balance_versions.ipynb` runs the balance scripts on six versions of how a balance acts. Five
+    end under 10 px. The coils-turned version keeps 30 px (MAG) and over 200 px (DIFF) and says
+    that the balance does not change that part (E29). No source settles how the NEOARM's balance
+    acts with the wobbler off. JEOL's manuals describe it only with the wobbler on.
+  - Notebook 1 now uses Glaser lenses, as notebook 2 does. It keeps the corrector of its start
+    values (imaging, -1), so that E13 holds (within 560 CL3 units). Its start is rough:
+    magnification up to 27 % off the label, the beam at MAG 40k 1.5 times the measured size.
+  - `fit_condenser.py` was tried with the corrector off. It then met every parallel setting within
+    100 CL3 units (misfit 3.3 against 99.8), but the bores of CL1 and CM ended at their floor of
+    1 mm, and notebook 2 reached its best fit from only one start in 18. The start values were set
+    back to the corrector-on fit, with which 4 of 18 starts reach the best. The comparison favours
+    free space over a -1 transfer. It does not prove the state of the corrector.
+  - The recording `recordings/lens_changes_simulated_aligned_2026-11-25.csv` was taken after the
+    whole alignment in one session (gun, aperture, stigmators, balances, HT centre). The old one
+    was removed. Notebook 2 fits it to a misfit of 349, and 4 of 18 starts reach it. E1 (0.21 px
+    rms MAG, 0.09 px DIFF), E2, E3, E14, E9 (0.11 px) and E25 (0.42 px) pass.
+  - On the default simulated NEOARM the gun has drifted. So `centre_aperture.py`,
+    `record_lens_changes.py` and the gold ruler find no beam when they run alone, and the grating
+    ruler reads 7 % short. Their docstrings and the README say to rehearse them after
+    `gun_alignment.py` on one simulated NEOARM.
+  - A fresh-agent review found: CL3 left approached from above by `stigmators.py` and
+    `gun_alignment.py` (fixed with a shared `cl3_from_below`); `beam_shape` without the hot-pixel
+    clamp of `find_beam` (fixed with a shared `beam_pixels`); the anode swing's sign relies on
+    the wobbler and the frames keeping step, which only the simulator guarantees (documented, to
+    check at the NEOARM); unsupported claims in comments and notebooks (corrected); stale jemwrap
+    comments (corrected). The recording was taken before the CL3 and `beam_shape` fixes. It brings
+    every lens to its value from below at each row, so the fixes should not change it. That was
+    not checked by recording again.
+- The corrector off in the start values (2026-11-26, the principal: "I want us to figure out why
+  it can't work with the corrector off. Please fix that.").
+  - Why the corrector-off start failed: notebook 1's beam lands hundreds of pixels from the
+    recorded centres, and most beam sizes are more than ten times wrong, from either start
+    (misfit about 1e9). With every number free from there, the fit bent the lenses to move the
+    beam. Most starts ended with CL1's coils about eight times too strong and its focusing factor
+    near 0.06, at a misfit near 27 000. The corrector-on start had the same trouble: one start in
+    18 reached 349, and three more ended within twice it (362 and 497), which the entry above
+    counted as 4 of 18. Its CM grid (0.3 times) came from the simulated NEOARM's 0.38.
+  - The corrector-on start was also not an honest test. `scripts/hidden_condenser.json` is the
+    corrector-on fit, digit for digit, so that start was the hidden microscope's own condenser.
+    The corrector-off start differs from it: CM's focal length at alpha 1 is 102 mm in the start,
+    28 mm in the hidden microscope, 3.9 mm in the corrector-on fit.
+  - Tests in scratch copies: a CM grid that also went three times stronger did not help. Swapping
+    one lens at a time showed no single culprit. A grid of the condenser strengths judged on the
+    beam sizes alone ran to its edges.
+  - The fix: notebook 2 starts each fit with a first stage that frees only the deflectors' kicks
+    and offsets, the camera's shift, the condenser strengths and the source's spread, for 300
+    steps. Then every number is free, as before. From the corrector-off start, 10 of 18 starts
+    reach a misfit of 341. From the corrector-on start with the same first stage, one start in 18
+    reached 349.
+  - `fit_condenser.py`, `condenser.json` and notebook 1 now hold the corrector off. The bores of
+    CL1 and CM still end at about 1 mm, the floor. They are start values only. Notebook 1's E13
+    passes within 1483 CL3 units, and its beam at MAG 40k is 2.3 times the measured size.
+  - Notebook 2: E1 (0.21 px rms MAG, 0.09 px DIFF), E2, E3, E14 (1.1 px), E9 (0.10 px) and E25
+    (0.38 px) pass. The rulers give 7.910 nm per px and 0.2287 mrad per px, as before.
+    `centre_beam.py` ends 2.0 px off after the model's step.
+  - The grating ruler depends on the alignment: 58.53 px after the whole alignment, 57.32 px after
+    the gun alignment alone, 54.66 px on the drifted gun. The notebook reads the newest. Two
+    rehearsal frames, from 01:39 on 2026-11-25 and from this test, were removed from the ignored
+    `output/`, so it reads the frame taken after the whole alignment, with the recording.
+  - `hidden_condenser.json` stays as the old corrector-on fit (never retune the hidden microscope
+    after a fit; the principal, 2026-11-26: "Keep it"). The start now differs from it.
 - Corrector test (the principal: "we also need to be careful that our assumptions about the
   corrector have zero effect on our ability to model the real microscope, if the corrector is on
   or off", 2026-11-22). `HIDDEN["corrector"]` ("minus one" as before, identical). Running: three
@@ -835,7 +952,7 @@ and `../examples.md`.
   `settable_snapshot(monitor, keys)` reads only the named values (and the TEM-mode and
   function-mode checks), so `restore` sets back only those; without `keys` it reads every
   settable value, as before; an unknown name is refused before any call. Three new jemwrap
-  tests, 208 in all. Every script in examples/neoarm names what it changes in `CHANGES`, so a
+  tests, 208 in all. Every script in examples/microscope_inversion names what it changes in `CHANGES`, so a
   getter that fails on the NEOARM stops only a script that needs it, and a restore no longer
   undoes an alignment's result on a value the script did not touch.
 - Alignment by recipe (S8, added 2026-11-22 at the principal's request). The guide's steps, what
@@ -927,9 +1044,10 @@ stage 4. That visit resolves U1 and H5.
 
 ## Answers to the questions that blocked the start (2026-11-19)
 
-- **B1** The new work lives in a new folder, `examples/neoarm/`.
+- **B1** The new work lives in a new folder, `examples/microscope_inversion/`.
   `examples/microscope_inversion/` stays as it is until the new version passes its
-  examples.
+  examples. On 2026-11-24 the principal asked for one folder: the new work moved into
+  `examples/microscope_inversion/`, and the old files were removed (see Status).
 - **B2** The agent may add the checks of stage 1 to `.pre-commit-config.yaml` and the new
   folder to `ruff` in `pyproject.toml`.
 - **B3** After the principal accepts stage 2, the agent may run the later stages without a
