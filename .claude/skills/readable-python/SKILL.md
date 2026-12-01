@@ -38,6 +38,17 @@ naming). `ruff` settles formatting; do not argue with it.
    this package), no unused imports or variables, no commented-out code.
 8. **Delete rather than keep.** A superseded function or cell is removed in the same change;
    git has the old one.
+9. **No index tricks.** `"xy".index(axis)` or `'xy'[direction[1]]` hides what changes. Name the
+   directions once (`X, Y = np.array([1, 0]), np.array([0, 1])`) and write `tiltbal + 100 * X`.
+10. **No nested functions that share state.** A helper inside a function, which changes the
+    outer function's variables through `nonlocal`, is hidden state. Make it a plain function
+    with its arguments in view, and return what it found.
+11. **Rewrite a function when it gains its third special case.** A function can grow by
+    patches: a probe here, a limit there, a fallback for each failure. Rewrite it around the
+    steps an operator would take, in their words. Then the special cases that are still needed
+    come back one at a time, each with a test that needs it.
+12. **Limits are `MAX_` and `MIN_`.** Write `MAX_STEPS` and `MAX_ROUNDS`, not `MOST_STEPS`. A
+    trial step is a `TRIAL_` value, and a value that is good enough is a `GOOD_ENOUGH_` value.
 
 ## Comments
 
@@ -115,9 +126,50 @@ longer true is deleted.
 - Public functions and classes in `src/`: numpydoc, with units for every argument and
   return value (`CONTRIBUTING.md`).
 - Functions in notebooks and scripts: one sentence saying what goes in and what comes out,
-  with units. No `Parameters` block for a three-line function.
+  with units, at most three lines of text. No `Parameters` block for a three-line function.
 - The first line is a full sentence in the imperative or a plain statement, ending in a full
   stop. It does not repeat the function's name.
+
+### Short, and about the physical things
+
+The reader wants to know what a function or a script does to the microscope. How the code does
+it belongs in a one-line comment beside the line that needs it, or nowhere when the code says it.
+
+- **Say what it does.** A docstring does not narrate the algorithm step by step.
+- **Name the physical thing.** Write "CLA2 goes to +2000 and -2000 units", not "a wobble of
+  ``wobbled``". An argument's name in a sentence is not English. Give one concrete example with
+  real names when the arguments are general.
+- **Length budgets** (lines of text). A function's docstring in a script or notebook: three. A
+  comment block: four. A script's module docstring: twenty lines. A notebook markdown cell: ten
+  lines, the first cell excepted. A longer text is two things, or it says the how.
+- **Names of numbers** say the quantity: `SUCCESS_FRACTION = 0.9`, not `SHRINKING = 0.9`.
+- **Names of functions** are a verb with its object: `change_setting_keeping_beam_centred`, not
+  `turn_to`; `centre_beam_again`, not `centre`. The verb is the one the field uses (adjust,
+  minimise, centre). Vague verbs (turn, do, perform, process) say nothing. A name that needs its
+  docstring to be understood is too short. So is an argument named `measured` or `watched`: name
+  what it measures, such as `measure_misalignment`.
+- **Name who does what to what.** Each sentence names the setting that changes (TiltBal), the thing
+  that moves (the beam), and where (on the SightX). No "one axis of a balance", no "it" whose
+  thing the reader must guess, no "until tilting the beam does not move it".
+- **Say it as a person at the microscope would.** "How far the beam moves on the SightX", not
+  "the beam's move". "The beam oscillates 2 px", not "the beam swings 2 px". A verb made into a
+  noun hides what happens and where.
+- **No bare "move".** "CLA2 moves the pattern" says only that something is elsewhere (the
+  principal, 2026-11-30: "moves on its own is awful"). Say how far and where: "the beam moves 40 px
+  on the SightX". Better still, say how: CLA2 tilts the beam 1 mrad, CL3 rises 500 units. The
+  checker asks for a look at a "move" with no distance or place after it.
+
+Write:
+
+```python
+def set_balance(monitor, balance, axis, wobbler, centring, amplitude_dac, settle_s):
+    """Set TiltBal or ShiftBal along x or y where a wobble moves the beam least on the SightX.
+
+    Return how far the beam still moves on the SightX between the wobble's two sides (px, x, y).
+    """
+```
+
+Not a docstring of twenty lines that tells each step, the failure rules and the defaults.
 
 ## Notebooks
 

@@ -1,30 +1,21 @@
 """Fit the NEOARM condenser lenses CL1 and CL3 to two recordings of the real microscope.
 
-1. The focus curve of beam_per_magnification.zip. At each magnification from X8000 to X500k, at
-   spot 2, an automatic step set CL3. The beam on the SightX then had an rms size of 60 px along
-   one axis.
-2. The parallel settings (calimages.zip). At spots 0 to 4, an operator set CL3 so that the beam
-   at the specimen was parallel. Each setting is good to about 500 DAC units.
+1. The focus curve of beam_per_magnification.zip, at spot 2 and each magnification from X8000 to
+   X500k. There an automatic step set CL3 for a beam of 60 px rms on the SightX.
+2. The parallel settings of calimages.zip: at spots 0 to 4 an operator set CL3 for a parallel beam,
+   good to about 500 DAC units. Each frame shows that beam as a sharp disc of 0.37 to 0.40 um rms.
 
-Both recordings have CM at 26624, the console's alpha 1. The fit uses the projector lenses and the
-objective of projector_lenses.json as they are. The free numbers are the gap and bore of CL1, CL3
-and CM, the rms size of the source and its rms spread of angles. CM keeps one value at alpha 1, so
-its gap and bore are those of a static component that nobody measured. The rows from MAG 8k to 15k
-stay out of the fit as a test, because the projector is 7 % to 16 % low there. The script writes the
-numbers to condenser.json, for neoarm_model.ipynb.
+The condenser aperture sets the beam's width. The gun lights it fully, and it passes a cone of the
+source's rays. The model's aperture is 50 um in radius, at the drawing's CLAperture, as the
+principal set it. No record gives the real hole or its height.
 
-The data do not determine the size of the source. Its fitted value runs to zero, so the beam
-size on the SightX comes from the spread of angles alone.
-
-The corrector is off, so it is free space, as in both notebooks. The fit meets every parallel
-setting within 100 CL3 units. A corrector that images its top onto its bottom with a magnification
-of -1 misses them by 600 to 3000 units. The bores of CL1 and CM end at about their least value,
-SMALLEST_POLE_PIECE. No measurement gives a bore, so these are start values only. Notebook 1 turns
-each lens into a Glaser lens, and notebook 2 fits the lenses again. Only one of the 256 starts below
-reaches the best misfit. A run takes about a minute on a GPU.
-
-Along the axis, lengths are in units of L, the distance from the specimen to the SightX. Across
-the axis, positions are in metres, so a slope is in metres per L.
+Both recordings have CM at 26624 (alpha 1). The projector lenses and the objective are those of
+projector_lenses.json. The free numbers are the gap and bore of CL1, CL3 and CM and the source's
+rms size, which runs to zero. The rows from MAG 8k to 15k stay out of the fit as a test, because
+the projector is 7 % to 16 % low there. The corrector is off (free space). The fit meets every
+parallel setting within about 130 CL3 units. It writes condenser.json for both notebooks, in about
+a minute on a GPU. Along the axis lengths are in L, the specimen-to-SightX distance. Across the
+axis positions are in metres, so a slope is in metres per L.
 """
 
 import csv
@@ -71,6 +62,12 @@ CONDENSER_AMPERE_TURNS_PER_DAC = float(
 SIZE_ERROR = 0.05
 # An operator's parallel setting is good to about 500 DAC units of CL3.
 PARALLEL_ERROR_DAC = 500.0
+# The rms width (one axis) of the parallel disc at the specimen, spots 1 to 5, measured against the
+# cross grating in each calimages frame. The grating is taken to be the 463 nm replica. Its bars lie
+# about 195 px apart at full resolution. The widths agree with the model to about 10 %.
+PARALLEL_WIDTH_M = np.array([404, 382, 380, 373, 373]) * 1e-9
+WIDTH_ERROR = 0.10
+APERTURE_RADIUS_M = 50e-6
 # A condenser lens has a pole-piece gap and a bore radius of at least 1 mm.
 SMALLEST_POLE_PIECE = 1 * MM
 # The field of CL1 or CL3 (half the gap and two bore radii each side) stays within 80 % of the
@@ -105,9 +102,8 @@ def numbers_from(u):
         cl3_gap=jnp.exp(u[2]),
         cl3_bore=jnp.exp(u[3]),
         source_size=jnp.exp(u[4]),
-        source_spread=jnp.exp(u[5]),
-        cm_gap=jnp.exp(u[6]),
-        cm_bore=jnp.exp(u[7]),
+        cm_gap=jnp.exp(u[5]),
+        cm_bore=jnp.exp(u[6]),
     )
 
 
@@ -161,17 +157,30 @@ def projector(dac):
     ]
 
 
+def passed_spread(numbers, cl1, cl3):
+    """Return the rms slope at the source, one axis, of the rays that the aperture passes.
+
+    The aperture passes slopes up to its radius over b, where a ray of unit slope crosses it at b.
+    A uniform disc of slopes has an rms of half its radius along each axis.
+    """
+    to_aperture = condenser(numbers, cl1, cl3)[:2] + [Plane(z=Z["CLAperture"])]
+    _, b = position_and_angle_response(to_aperture, source_z=Z["Source"], voltage=VOLTAGE)
+    return APERTURE_RADIUS_M / 2 / jnp.abs(b)
+
+
+def rms_size(numbers, column, cl1, cl3):
+    """Return the beam's rms size along one axis at the end of ``column``, in metres."""
+    a, b = position_and_angle_response(column, source_z=Z["Source"], voltage=VOLTAGE)
+    return jnp.sqrt(
+        (jnp.abs(a) * numbers["source_size"]) ** 2
+        + (jnp.abs(b) * passed_spread(numbers, cl1, cl3)) ** 2
+    )
+
+
 def beam_size_px(numbers, dac):
     """Return the rms beam size on the SightX along one axis, in pixels, for one row."""
     column = condenser(numbers, dac[0], dac[1]) + projector(dac[2:])
-    a, b = position_and_angle_response(column, source_z=Z["Source"], voltage=VOLTAGE)
-    return (
-        jnp.sqrt(
-            (jnp.abs(a) * numbers["source_size"]) ** 2
-            + (jnp.abs(b) * numbers["source_spread"]) ** 2
-        )
-        / PIXEL_M
-    )
+    return rms_size(numbers, column, dac[0], dac[1]) / PIXEL_M
 
 
 def exit_angle(numbers, cl1, cl3):
@@ -199,6 +208,10 @@ def misfits(u):
         parallel[:, 1], parallel[:, 0]
     )
     parts.append(angle / slope / PARALLEL_ERROR_DAC)
+    widths = jax.vmap(lambda cl1, cl3: rms_size(numbers, condenser(numbers, cl1, cl3), cl1, cl3))(
+        *parallel.T
+    )
+    parts.append(jnp.log(widths / PARALLEL_WIDTH_M) / WIDTH_ERROR)
     for gap, bore in (
         (numbers["cl1_gap"], numbers["cl1_bore"]),
         (numbers["cl3_gap"], numbers["cl3_bore"]),
@@ -246,8 +259,7 @@ def fit(u):
 
 
 # The fit starts from 256 random points, a choice. The gaps of CL1, CL3 and CM are 3 to 40 mm, and
-# each bore is a fifth of the gap to twice the gap. The source size is 1 nm to 100 nm, and the
-# spread is 1e-6 to 1e-3 rad.
+# each bore is a fifth of the gap to twice the gap. The source size is 1 nm to 100 nm.
 rng = np.random.default_rng(0)
 starts = np.array(
     [
@@ -257,7 +269,6 @@ starts = np.array(
             np.log(g3 := rng.uniform(3, 40) * MM),
             np.log(g3 * rng.uniform(0.2, 2.0)),
             np.log(rng.uniform(1e-9, 1e-7)),
-            np.log(rng.uniform(1e-6, 1e-3) * L_DRAWING),
             np.log(gm := rng.uniform(3, 40) * MM),
             np.log(gm * rng.uniform(0.2, 2.0)),
         ]
@@ -287,10 +298,7 @@ for k in order[:5]:
             1,
         ),
     )
-print(
-    f"source: rms size {float(numbers['source_size']) * 1e9:.1f} nm, "
-    f"rms spread {float(numbers['source_spread']) / L_DRAWING * 1e6:.1f} urad with the drawing's L"
-)
+print(f"source: rms size {float(numbers['source_size']) * 1e9:.1f} nm")
 
 sizes = np.asarray(jax.vmap(lambda dac: beam_size_px(numbers, dac))(jnp.asarray(curve_dac)))
 print("focus curve, model / measured size (rows 8k to 15k kept back):")
@@ -304,16 +312,21 @@ print(
     "parallel settings, distance to the model's parallel beam (CL3 units):",
     np.round(np.asarray(angle / slope)),
 )
+widths = jax.vmap(lambda cl1, cl3: rms_size(numbers, condenser(numbers, cl1, cl3), cl1, cl3))(
+    *parallel.T
+)
+print("parallel discs, model / measured width:", np.round(np.asarray(widths) / PARALLEL_WIDTH_M, 2))
 
 (EXAMPLE_FOLDER / "condenser.json").write_text(
     json.dumps(
         dict(
             source="fit_condenser.py: CL1 and CL3 fit to beam_per_magnification.zip "
             "(2026-11-10) and the "
-            "parallel settings of calimages.zip, CM at 26624 (alpha 1)",
-            units="lengths along the axis in L; source size in metres; spread in metres per L",
+            "parallel settings and disc widths of calimages.zip, CM at 26624 (alpha 1), "
+            "a 50 um condenser aperture at the drawing's CLAperture",
+            units="lengths along the axis in L; source size and aperture radius in metres",
             misfit=float(costs[order[0]]),
-            note="The data do not determine source_size; the fit drives it to zero.",
+            note="The fit drives source_size to zero. The aperture sets the beam's width.",
             ampere_turns_per_dac=CONDENSER_AMPERE_TURNS_PER_DAC,
             pole_gap=dict(
                 CL1=float(numbers["cl1_gap"]),
@@ -326,7 +339,8 @@ print(
                 CM=float(numbers["cm_bore"]),
             ),
             source_size=float(numbers["source_size"]),
-            source_spread=float(numbers["source_spread"]),
+            aperture_radius_m=APERTURE_RADIUS_M,
+            aperture_z=Z["CLAperture"],
         ),
         indent=1,
     )

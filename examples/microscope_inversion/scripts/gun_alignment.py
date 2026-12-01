@@ -1,40 +1,22 @@
-"""Align the gun with its shift and tilt, as the JEOL alignment guide does.
+"""Align the gun with GUN TILT and GUN SHIFT, as the JEOL alignment guide does.
 
-The guide has two goals. The beam leaves the gun parallel to the axis (gun tilt), and it leaves
-on the axis (gun shift). It has a test for each:
+Goal of the guide: the beam enters CL1 on the axis and parallel to it. First CL3 converges the
+beam at spot sizes 5 and 1, at X25k. Then in each round:
 
-- Gun tilt: the anode (A2) wobbler changes the gun lens to and fro. A beam that is off the axis
-  there moves with it. At the end the beam only grows and shrinks about a fixed point.
-- Gun shift: a change from spot size 5 to spot size 1 moves the beam. At the end it does not.
+1. Gun tilt, at spot size 1 with CL3 a little below the point, X12k up to X50k. The anode
+   wobbler moves the crossover along the axis, so a tilted beam moves. GUN2 (GunA2) changes until
+   the beam stays still.
+2. Gun shift, X25k up to X200k. CLA1 centres the converged beam at spot size 5. GUN1 (GunA1)
+   changes until spot size 1 leaves it in place.
 
-The guide adjusts the tilt (GUN2) with the first test and the shift (GUN1) with the second, and
-goes between them. On the simulated NEOARM each test depends on both. Which of GunA1 and GunA2 is
-the tilt is not known at the NEOARM either. So the script measures both tests at once, four
-numbers, and changes GunA1 and GunA2 together until all four are small (bring_to_zero). It works
-from X25k to X50k, as the guide starts. At each magnification, the measurement is this:
-
-1. Spot size 5. CLA1 centres the beam.
-2. Spot size 1. The beam's distance from the middle is the move of the spot-size test.
-3. The anode wobbler goes on for two frames. The beam's move between them is the swing.
-
-The swing keeps its sign only if the two frames see the two sides of the wobbler in the same order
-each time. The simulated wobbler changes side at each frame. A real wobbler swings continuously,
-and a frame may catch any point of the swing. Check at the NEOARM that the wobbler and the frames
-keep step before trusting the gun's result.
-
-At X50k the script prints the move and the swing, to check the gun.
-
-The script changes the function mode, the selector, the spot size, CL3 (through the spot
-size), CLA1, GunA1, GunA2 and the anode wobbler. It keeps the new GunA1 and GunA2 at the end,
-because that is its purpose. Every other value goes back to its value at the start, CL3 from
-below. After an error or Ctrl-C, every value goes back, the gun too. It saves nothing. A new gun
-alignment moves the beam, so centre it again afterwards.
-
-On the simulated NEOARM the tests also see CL1 and CL3, which sit off the axis. So the gun ends
-where the two tests are small, up to about 550 units from the gun's own error.
-
-A rehearsal on the simulated NEOARM runs on the CPU. Run it from the folder scripts/:
-JAX_PLATFORMS=cpu python gun_alignment.py
+Departures from the guide. The guide tilts at X50k. A gun far off swings the beam off the SightX
+there, so the script starts lower. The guide centres spot size 1 with GUN1, which overshoots here.
+The guide converges once, but under free lens control a new spot size keeps CL3, so the script
+converges each. A converged beam hides the anode wobbler, and the table's CL3 spreads it too far.
+A change of spot size also changes CL1 and SPOT ALIGN, so a perfect gun can leave a move. Which
+GunA is the tilt is not known at the NEOARM, and its anode wobbler must keep step with the frames.
+At the end only GunA1 and GunA2 keep their new values, after an error none.
+Rehearsal on the simulated NEOARM, from scripts/: JAX_PLATFORMS=cpu python gun_alignment.py
 """
 
 import time
@@ -59,13 +41,17 @@ from jemwrap.control import (  # noqa: E402
 )
 from microscope_functions import (  # noqa: E402
     CENTRING_TRIAL_DAC,
-    bring_to_zero,
-    centre_with,
+    anode_oscillation,
+    centre_beam,
     check_binning,
     cl3_from_below,
+    converge_beam,
     enter_mode,
     find_beam,
+    find_lost_beam,
     leave_mode,
+    remove_misalignment,
+    set_lens_from_below,
 )
 
 adapter = PyJEMAdapter(
@@ -76,23 +62,38 @@ adapter = PyJEMAdapter(
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
 
 MAG = 0
-# The console's magnification selector 11 is X25k and 14 is X50k, the guide's magnifications. At
-# X25k a large gun error still leaves the beam on the SightX at both spot sizes.
-MAG_SELECTORS = (11, 14)
+# The magnification selectors: 8 is X12k, 11 is X25k, 14 is X50k and 20 is X200k. The gun tilt
+# goes up to the guide's X50k. At X12k the anode wobbler swings the beam about a quarter as far.
+TILT_SELECTORS = (8, 11, 14)
+# The guide raises the magnification "progressively" for the gun shift: X25k, X50k, X100k and
+# X200k. The steps between are a choice.
+SHIFT_SELECTORS = (11, 14, 17, 20)
+# The guide's GUN2 is the tilt and GUN1 the shift. On the simulated NEOARM these are GunA2 and
+# GunA1. At the NEOARM this is not known yet.
+GUN_TILT, GUN_SHIFT = "deflectors.GunA2", "deflectors.GunA1"
 # PyJEM counts the spot sizes from 0. The guide's spot size 1 is 0, and its spot size 5 is 4.
 SPOT_1, SPOT_5 = 0, 4
-# The first nudge of GunA1 and GunA2 that measures how they change the two tests, and the largest
-# change in one step, in DAC units. The values are choices, tried on the simulated NEOARM.
-TRIAL_DAC = 200
-LARGEST_STEP_DAC = 2000
-# The gun counts as aligned when the four numbers are this small together (px). The value is a
-# choice.
-SETTLED_PX = 1.0
-# The largest move and swing at X50k that count as aligned. The value is a choice.
-LARGEST_MOVE_PX = 10
-# The script waits before a frame after each change. It waits longer after a change of the
-# selector or the spot size. It waits longest after a change between MAG and DIFF, because then
-# every lens changes. The waits are choices.
+# Each setting first changes by a trial amount, then at most its largest change, a step at a time.
+# On the simulated NEOARM 100 units of GUN TILT change the anode test by about 70 px at X50k. 300
+# units move the beam off the SightX. 200 units of GUN SHIFT change the spot test by about 30 px at
+# X25k. The values are choices.
+TILT_TRIAL_DAC, TILT_STEP_DAC, LARGEST_TILT_DAC = 100, 50, 3000
+SHIFT_TRIAL_DAC, SHIFT_STEP_DAC, LARGEST_SHIFT_DAC = 200, 200, 3000
+SHIFT_START_MAG = 25000
+# A beam that is off the SightX is looked for on rings of CLA1 values LOST_BEAM_STEP_DAC apart. At
+# X25k 400 units move the beam about a third of the SightX (simulated NEOARM). The values are
+# choices. The gun shift divides its steps by the magnification over X25k.
+LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS = 400, 6
+# A test passes when it moves the beam less than this. The value is a choice.
+GOOD_ENOUGH_PX = 2.0
+# The gun tilt sets CL3 this far below the point. At X50k the spot-1 beam is then about 28 px rms,
+# and the anode wobbler keeps it on the SightX (simulated NEOARM). The value is a choice.
+TILT_CL3_BELOW_POINT_DAC = 600
+# The largest number of rounds of tilt and shift. The value is a choice.
+MAX_ROUNDS = 3
+# The script waits after each change, longer after a change of the selector or the spot size.
+# It waits longest after a change between MAG and DIFF, because then every lens changes. The waits
+# are choices.
 SETTLE_S = 0.2
 SETTLE_SELECTOR_S = 1.0
 SETTLE_MODE_S = 2.0
@@ -114,32 +115,56 @@ VALUES_TO_RESET = (
 )
 
 
-def gun_tests():
-    """Return the beam's move from spot size 5 to 1 and its swing under the anode wobbler (px).
+def go_to(selector):
+    """Set the magnification selector and wait."""
+    print(f"selector -> {selector}")
+    set_value(monitor, "eos.current_mag_selector_id", selector)
+    time.sleep(SETTLE_SELECTOR_S)
 
-    The result is (move x, move y, swing x, swing y). It is NaN where the beam left the SightX.
+
+def go_to_spot(spot, cl3_dac):
+    """Set the spot size, then CL3 from below to ``cl3_dac``."""
+    print(f"spot size -> {spot + 1}")
+    set_value(monitor, "eos.spot_size", spot)
+    time.sleep(SETTLE_SELECTOR_S)
+    set_lens_from_below(monitor, "CL3", cl3_dac, SETTLE_S)
+
+
+def spot_size_move(lost_beam_step_dac):
+    """Centre the converged beam at spot size 5 and return where spot size 1 puts it (px, x and y).
+
+    A spot-5 beam off the SightX is looked for on rings of CLA1 ``lost_beam_step_dac`` apart.
     """
-    print("spot size -> 5")
-    set_value(monitor, "eos.spot_size", SPOT_5)
-    time.sleep(SETTLE_SELECTOR_S)
-    try:
-        centre_with(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
-    except RuntimeError as error:
-        print(f"spot size 5: {error}")
-        return np.full(4, np.nan)
-    print("spot size -> 1")
-    set_value(monitor, "eos.spot_size", SPOT_1)
-    time.sleep(SETTLE_SELECTOR_S)
-    move = np.array(find_beam(take_frame(monitor))[:2])
-    print("anode wobbler -> on")
-    set_value(monitor, "gun.a2_wobbler", True)
-    time.sleep(SETTLE_S)
-    one_side = np.array(find_beam(take_frame(monitor))[:2])
-    other_side = np.array(find_beam(take_frame(monitor))[:2])
-    print("anode wobbler -> off")
-    set_value(monitor, "gun.a2_wobbler", False)
-    time.sleep(SETTLE_S)
-    return np.concatenate([move, one_side - other_side])
+    go_to_spot(SPOT_5, point_cl3_dac[SPOT_5])
+    find_lost_beam(monitor, "CLA1", lost_beam_step_dac, LOST_BEAM_RINGS, SETTLE_S)
+    centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
+    go_to_spot(SPOT_1, point_cl3_dac[SPOT_1])
+    return np.array(find_beam(take_frame(monitor))[:2])
+
+
+def find_gun_tilt():
+    """Change GUN TILT until the anode wobbler leaves the beam in place. Return its move (px)."""
+    return remove_misalignment(
+        monitor, setting=GUN_TILT,
+        measure_misalignment=lambda: anode_oscillation(monitor, SETTLE_S),
+        trial_dac=TILT_TRIAL_DAC, largest_dac=LARGEST_TILT_DAC, step_dac=TILT_STEP_DAC,
+        centring="CLA1", settle_s=SETTLE_S, good_enough=GOOD_ENOUGH_PX,
+    )
+
+
+def find_gun_shift(magnification):
+    """Change GUN SHIFT until spot size 1 leaves the beam where spot size 5 had it. Return the move.
+
+    The trial change, the steps and the search for a lost beam shrink as ``magnification`` grows.
+    """
+    shrink = SHIFT_START_MAG / magnification
+    return remove_misalignment(
+        monitor, setting=GUN_SHIFT,
+        measure_misalignment=lambda: spot_size_move(round(LOST_BEAM_STEP_DAC * shrink)),
+        trial_dac=round(SHIFT_TRIAL_DAC * shrink), largest_dac=LARGEST_SHIFT_DAC,
+        step_dac=round(SHIFT_STEP_DAC * shrink),
+        centring="CLA1", settle_s=SETTLE_S, good_enough=GOOD_ENOUGH_PX,
+    )
 
 
 check_binning(monitor)
@@ -151,31 +176,56 @@ mode_values = None
 try:
     print("function mode -> MAG")
     mode_values = enter_mode(monitor, MAG, SETTLE_MODE_S)
-    for selector in MAG_SELECTORS:
-        print(f"selector -> {selector}")
-        set_value(monitor, "eos.current_mag_selector_id", selector)
+    # The spot table's CL3 at each spot size. It must be read before the first change of CL3,
+    # because free lens control then holds CL3.
+    go_to(SHIFT_SELECTORS[0])
+    table_cl3_dac = {}
+    for spot in (SPOT_5, SPOT_1):
+        print(f"spot size -> {spot + 1}")
+        set_value(monitor, "eos.spot_size", spot)
         time.sleep(SETTLE_SELECTOR_S)
-        print(f"magnification selector {selector}: {read_value(monitor, 'eos.mag')}")
-        tests = bring_to_zero(
-            monitor,
-            ("GunA1", "GunA2"),
-            gun_tests,
-            TRIAL_DAC,
-            LARGEST_STEP_DAC,
-            SETTLED_PX,
-            SETTLE_S,
-        )
-        print(f"spot size 5 to 1 moves the beam {np.round(tests[:2], 1)} px")
-        print(f"the anode wobbler swings the beam {np.round(tests[2:], 1)} px")
+        table_cl3_dac[spot] = int(read_value(monitor, "lens.CL3"))
+    point_cl3_dac = {}
+    for spot in (SPOT_5, SPOT_1):
+        print(f"spot size {spot + 1}: CL3 converges the beam at X25k")
+        print(f"spot size -> {spot + 1}")
+        set_value(monitor, "eos.spot_size", spot)
+        time.sleep(SETTLE_SELECTOR_S)
+        point_cl3_dac[spot] = converge_beam(monitor, table_cl3_dac[spot], SETTLE_S)
+        print(f"spot size {spot + 1}: the beam is smallest at CL3 {point_cl3_dac[spot]}")
 
-    tests = gun_tests()
-    for name, pair in (
-        ("spot size 5 to 1 moves", tests[:2]),
-        ("the anode wobbler swings", tests[2:]),
-    ):
-        size = np.hypot(*pair)
-        verdict = "under" if size < LARGEST_MOVE_PX else "not under"
-        print(f"at X50k {name} the beam {size:.1f} px, {verdict} {LARGEST_MOVE_PX} px")
+    for round_number in range(1, MAX_ROUNDS + 1):
+        print(f"gun tilt, round {round_number}, from X12k up to X50k at spot size 1")
+        go_to_spot(SPOT_1, point_cl3_dac[SPOT_1] - TILT_CL3_BELOW_POINT_DAC)
+        for selector in TILT_SELECTORS:
+            go_to(selector)
+            print(f"magnification selector {selector}: {read_value(monitor, 'eos.mag')}")
+            find_lost_beam(monitor, "CLA1", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S)
+            left = find_gun_tilt()
+            print(f"gun tilt: the anode wobbler moves the beam {np.round(left, 1)} px")
+
+        print(f"gun shift, round {round_number}, from X25k up to X200k")
+        for selector in SHIFT_SELECTORS:
+            go_to(selector)
+            magnification = read_value(monitor, "eos.mag")
+            print(f"magnification selector {selector}: {magnification}")
+            move = find_gun_shift(magnification)
+            print(f"gun shift: spot size 5 to 1 moves the beam {np.round(move, 1)} px")
+
+        go_to(TILT_SELECTORS[-1])
+        go_to_spot(SPOT_1, point_cl3_dac[SPOT_1] - TILT_CL3_BELOW_POINT_DAC)
+        centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
+        wobble = np.hypot(*anode_oscillation(monitor, SETTLE_S))
+        move = np.hypot(*spot_size_move(round(LOST_BEAM_STEP_DAC * SHIFT_START_MAG / 50000)))
+        print(f"round {round_number} at X50k: the anode wobbler moves the beam {wobble:.1f} px, "
+              f"spot size 5 to 1 moves it {move:.1f} px")
+        if wobble < GOOD_ENOUGH_PX:
+            break
+    else:
+        print(f"after {MAX_ROUNDS} rounds the anode wobbler still moves the beam {wobble:.1f} px")
+    if not move < GOOD_ENOUGH_PX:
+        print(f"spot size 5 to 1 still moves the beam {move:.1f} px at X50k. If this is large, "
+              "check SPOT ALIGN and CL1.")
     for name in ("GunA1", "GunA2"):
         print(f"{name} now {tuple(int(v) for v in read_value(monitor, f'deflectors.{name}'))}")
 except BaseException:

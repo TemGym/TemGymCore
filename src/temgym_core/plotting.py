@@ -292,6 +292,32 @@ def _normalize_ray_coordinate_mode(ray_coordinate: str) -> str:
     return mode
 
 
+def _through_principal_planes(
+    steps: Sequence[Ray],
+    components: Sequence[Component],
+    voltage: float | np.ndarray,
+    include_input_rays: bool,
+) -> tuple[Ray, ...]:
+    """Move the two ray steps of each thick lens to its principal planes.
+
+    `run_iter` gives a thick lens's rays at its centre plane, as the straight lines in and out.
+    These lines do not meet at the centre plane, so a plot of them jumps there. The line in goes
+    on to the first principal plane and the line out back to the second. There they meet, so the
+    drawn ray is continuous. The bundle uses the planes of its mean voltage.
+    """
+    steps = list(steps)
+    first = 1 if include_input_rays else 0
+    mean_voltage = float(np.mean(np.asarray(voltage, dtype=float)))
+    for i, c in enumerate(components):
+        if not isinstance(c, (PolePieceLens, GlaserLens)):
+            continue
+        for k, plane_z in zip((first + 2 * i, first + 2 * i + 1), c.principal_planes(mean_voltage)):
+            ray = steps[k]
+            run = float(plane_z) - float(c.z)
+            steps[k] = ray.derive(x=ray.x + ray.dx * run, y=ray.y + ray.dy * run, z=ray.z + run)
+    return tuple(steps)
+
+
 def _compute_cumulative_rotation(
     components: Sequence[Component],
     *,
@@ -438,6 +464,7 @@ def plot_model(
     steps = tuple(run_iter_vmapped(rays_for_plot, components))
     if include_input_rays:
         steps = (rays_for_plot,) + steps
+    steps = _through_principal_planes(steps, components, _voltage, include_input_rays)
 
     X, Z = _stack_ray_positions(
         steps,
@@ -453,6 +480,12 @@ def plot_model(
         solution_steps = tuple(run_iter_vmapped(solution_rays, components))
         if include_input_rays:
             solution_steps = (solution_rays,) + solution_steps
+        solution_steps = _through_principal_planes(
+            solution_steps,
+            components,
+            _plotting_voltage_from_rays(solution_rays),
+            include_input_rays,
+        )
         solution_radial_sign = _ray_side_sign_from_metric(solution_rays) if side_sign_in_r else None
         solution_cum_rotation = (
             _compute_cumulative_rotation(
@@ -651,6 +684,13 @@ def plot_model(
                     fill=False, zorder=-1, edgecolor="k",
                 )
             )
+            if isinstance(c, (PolePieceLens, GlaserLens)):
+                # The principal planes, between which the rays run parallel to the axis.
+                for plane_z in c.principal_planes(float(np.mean(np.asarray(_voltage)))):
+                    ax.plot(
+                        [left_x, right_x], [float(plane_z)] * 2, color="grey",
+                        linestyle="--", linewidth=0.8, zorder=998,
+                    )
         elif isinstance(c, ABCDTransfer) and float(c.length) > 0:
             # A transfer over a region of the column is drawn as a box over that region.
             _label_component(ax, label_x, float(c.z) + float(c.length) / 2, name, p)
@@ -1072,6 +1112,7 @@ def plot_model_plotly(
     steps = tuple(run_iter_vmapped(rays_for_plot, components))
     if include_input_rays:
         steps = (rays_for_plot,) + steps
+    steps = _through_principal_planes(steps, components, _voltage, include_input_rays)
 
     X, Z = _stack_ray_positions(
         steps,
@@ -1086,6 +1127,12 @@ def plot_model_plotly(
         solution_steps = tuple(run_iter_vmapped(solution_rays, components))
         if include_input_rays:
             solution_steps = (solution_rays,) + solution_steps
+        solution_steps = _through_principal_planes(
+            solution_steps,
+            components,
+            _plotting_voltage_from_rays(solution_rays),
+            include_input_rays,
+        )
         solution_radial_sign = _ray_side_sign_from_metric(solution_rays) if side_sign_in_r else None
         solution_cum_rotation = (
             _compute_cumulative_rotation(
@@ -1464,6 +1511,9 @@ def trace_ray_paths(
     steps = tuple(run_iter_vmapped(rays, components))
     if include_input_rays:
         steps = (rays,) + steps
+    steps = _through_principal_planes(
+        steps, components, _plotting_voltage_from_rays(rays), include_input_rays
+    )
     rotation = (
         _compute_cumulative_rotation(
             components,

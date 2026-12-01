@@ -32,6 +32,13 @@ OWN_RULES = [
         r"\b(changed from|now uses?|new version|as discussed|no longer|previously|was:)\b", re.I)),
     ("colon-joins-statements", "look", re.compile(r"\w:\s+[a-z]\w*\s+\w+")),
     ("dash-joins-statements", "look", re.compile(r"\s(--|—|–)\s")),
+    # A bare "move" says only that something is elsewhere: "CLA2 moves the pattern". A "move" with
+    # how far or where after it is fine: "the beam moves 40 px on the SightX".
+    ("bare-move", "look", re.compile(
+        r"\bmov(e|es|ed|ing)\b(?!.{0,40}(\bon the\b|\bpx\b|\bby\b|\bto\b|\d\s*(um|nm|mrad)))",
+        re.I)),
+    # An argument's name used as a noun in a sentence: "a wobble of ``wobbled``".
+    ("argument-as-noun", "look", re.compile(r"\b(a|an|the)\s+\w+\s+of\s+``\w+``")),
     # The rules below come from Clark, Martin and Mahowald (2026), "Why is AI-generated language
     # so hard to understand?", arXiv:2610.29162 (the clear-writing skill). Each is a pattern
     # that often marks the construction, so each is a "look".
@@ -89,6 +96,67 @@ def docstrings(source):
     return found
 
 
+# The length budgets of the readable-python skill, in lines.
+FUNCTION_DOCSTRING_LINES = 3
+COMMENT_BLOCK_LINES = 4
+MODULE_DOCSTRING_LINES = 20
+# A quoted line ("> ") in a markdown cell is a source's own words, such as the alignment guide.
+# The budget counts only the notebook's own lines.
+MARKDOWN_CELL_LINES = 10
+
+
+def too_long_in_python(source, place, in_src):
+    """Return (place, rule, length) for each docstring or comment block over its budget.
+
+    Functions in src/ have numpydoc docstrings, which the budget leaves out.
+    """
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not in_src:
+            budget, rule = FUNCTION_DOCSTRING_LINES, "long-docstring"
+        elif isinstance(node, ast.Module):
+            budget, rule = MODULE_DOCSTRING_LINES, "long-module-docstring"
+        else:
+            continue
+        text = ast.get_docstring(node)
+        if text is None:
+            continue
+        length = len([line for line in text.splitlines() if line.strip()])
+        if length > budget:
+            found.append((place.format(line=node.body[0].value.lineno), rule, length))
+    block = []
+    for number, _ in comments(source) + [(None, "")]:
+        if block and (number is None or number != block[-1] + 1):
+            if len(block) > COMMENT_BLOCK_LINES:
+                found.append((place.format(line=block[0]), "long-comment", len(block)))
+            block = []
+        if number is not None:
+            block.append(number)
+    return found
+
+
+def too_long(path):
+    """Return (place, rule, length) for each text of ``path`` over its budget."""
+    if path.suffix in (".md", ".txt"):
+        return []
+    if path.suffix != ".ipynb":
+        return too_long_in_python(path.read_text(), f"{path}:{{line}}", "src" in path.parts)
+    found = []
+    for index, cell in enumerate(json.loads(path.read_text())["cells"], start=1):
+        source = "".join(cell["source"])
+        if cell["cell_type"] == "markdown" and index > 1:
+            length = len([
+                line for line in source.splitlines()
+                if line.strip() and not line.lstrip().startswith(">")
+            ])
+            if length > MARKDOWN_CELL_LINES:
+                found.append((f"{path} cell {index}", "long-markdown-cell", length))
+        elif cell["cell_type"] == "code":
+            source = re.sub(r"^\s*[%!].*$", "pass", source, flags=re.M)
+            found += too_long_in_python(source, f"{path} cell {index} line {{line}}", False)
+    return found
+
+
 def prose_of_python(source, place):
     """Return (place, text) lines of prose, with an empty line between separate blocks."""
     numbered = sorted(comments(source) + docstrings(source))
@@ -123,8 +191,12 @@ def prose_of_file(path):
     for index, cell in enumerate(json.loads(path.read_text())["cells"], start=1):
         source = "".join(cell["source"])
         if cell["cell_type"] == "markdown":
+            # A quoted line is a source's own words. The check reads it as a break between texts.
             for number, text in enumerate(source.splitlines(), start=1):
-                lines.append((f"{path} cell {index} line {number}", text))
+                if text.lstrip().startswith(">"):
+                    lines.append((None, ""))
+                else:
+                    lines.append((f"{path} cell {index} line {number}", text))
         elif cell["cell_type"] == "code":
             # IPython magics are not Python. The check reads them as comments of a tool.
             source = re.sub(r"^\s*[%!].*$", "pass", source, flags=re.M)
@@ -150,6 +222,9 @@ def check(path):
             if match:
                 to_fix += level == "fix"
                 print(f"{place}: {level}: {name}: {match.group(0)!r}")
+    for place, rule, length in too_long(path):
+        to_fix += 1
+        print(f"{place}: fix: {rule}: {length} lines")
     return to_fix
 
 

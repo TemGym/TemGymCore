@@ -802,6 +802,23 @@ class PolePieceLens(Component):
         return _pole_piece_transfer(jnp.asarray(self.rotation_angle(voltage)), self.gap,
                                     self.bore_radius, POLE_PIECE_STEPS)
 
+    def principal_planes(self, voltage: float) -> tuple[jnp.ndarray, jnp.ndarray]:
+        """The positions along the axis of the two principal planes, in the beam length unit.
+
+        A ray that follows its straight line in to the first plane leaves the second plane at the
+        same distance from the lens's axis, along its straight line out. So the lens acts as a
+        thin lens split across the two planes. For a strong lens the second plane can lie before
+        the first. With the matrix ``[[A, B], [C, D]]`` of :meth:`transfer_matrix`, the planes
+        lie at ``z + (D - 1) / C`` and ``z + (1 - A) / C``. At zero excitation ``C`` is zero, and
+        both planes are the centre plane.
+        """
+        m = self.transfer_matrix(voltage)
+        a, c, d = m[0, 0], m[1, 0], m[1, 1]
+        no_power = c == 0
+        safe_c = jnp.where(no_power, 1.0, c)
+        return (jnp.where(no_power, self.z, self.z + (d - 1) / safe_c),
+                jnp.where(no_power, self.z, self.z + (1 - a) / safe_c))
+
     def _call_ray(self, ray: Ray) -> Ray:
         m = self.transfer_matrix(ray.voltage)
         angle = self.rotation_angle(ray.voltage)
@@ -970,10 +987,11 @@ class GlaserLens(Component):
         reach = self.half_width * omega
         return jnp.stack([jnp.stack([-cos, -reach * sin]), jnp.stack([sin / reach, -cos])])
 
-    # The ray map and the Gaussian-beam map need only transfer_matrix, rotation_angle and the
-    # axis of the lens, so they are those of PolePieceLens.
+    # The ray map, the Gaussian-beam map and the principal planes need only transfer_matrix,
+    # rotation_angle and the axis of the lens, so they are those of PolePieceLens.
     _call_ray = PolePieceLens._call_ray
     _call_gaussian = PolePieceLens._call_gaussian
+    principal_planes = PolePieceLens.principal_planes
 
 
 @jdc.pytree_dataclass(kw_only=True)

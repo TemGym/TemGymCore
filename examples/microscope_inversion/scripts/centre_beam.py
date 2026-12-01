@@ -1,32 +1,25 @@
 """Move the beam back to the middle of the SightX with the fitted model.
 
-When the model's prediction leaves the beam off centre, this script brings it back. It takes one
-frame and finds the beam. It reads from neoarm_response.json how far CLA1 (MAG) or the projector
-deflector PLA (DIFF) moves the beam at the microscope's magnification or camera length. The fitted
-model of neoarm_fit.ipynb (notebook 2) gives these values. The script changes that deflector by
-the amount that, by the model, brings the beam to the middle. It takes one more frame and prints
-how far the beam landed from the middle. This miss checks the model.
+The script takes one frame and finds the beam. The fitted model of neoarm_fit.ipynb (notebook 2)
+gives neoarm_response.json. This file gives how far CLA1 (MAG) or the projector deflector PLA
+(DIFF) moves the beam at the present magnification or camera length. The script changes that
+deflector by the amount that, by the model, brings the beam to the middle. It takes one more
+frame and prints how far the beam landed from the middle. This miss checks the model.
 
-If the beam is still more than CENTRED_PX off, or the step lost it, the script does what an
-operator does. It nudges the deflector, watches where the beam goes, and steps again until the
-beam is centred (bring_to_zero). These steps need no model, so a wrong model costs time only.
+If the beam is still more than CENTRED_PX off, or the step lost it, the script acts as an operator
+does. It nudges the deflector, watches where the beam goes and steps again (centre_beam,
+repeated). These steps need no model, so a wrong model costs time only.
 
-The script changes only CLA1 or PLA, and keeps the new value at the end, because that is its
-purpose. It saves nothing. After an error or Ctrl-C, it sets every value in VALUES_TO_RESET back to
-its value at the start. It needs the beam on the SightX. For a beam off the camera, use the search
-of record_lens_changes.py.
+The script changes only CLA1 or PLA, keeps the new value and saves nothing. After an error or
+Ctrl-C, it sets every value in VALUES_TO_RESET back to its value at the start. It needs the beam
+on the SightX. For a beam off the camera, use the search of record_lens_changes.py.
 
-The values in neoarm_response.json hold only for the balances of the recording that notebook 2
-fitted. When tilt_balance.py or shift_balance.py changes TiltBal or ShiftBal, CLA1 acts
-differently. Then the values need a new recording and fit.
+neoarm_response.json holds only for the ShiftBal and TiltBal of the recording that notebook 2
+fitted. After tilt_balance.py or shift_balance.py, it needs a new recording and fit. Only on the
+simulated NEOARM, the script first sets these balances and then selects another magnification,
+so that the beam lands off centre.
 
-On the simulated NEOARM, the script first sets ShiftBal and TiltBal to their values in the
-recording that notebook 2 fitted. At the microscope, the alignment sets them before the recording.
-Then the script does what an operator might do. It selects another magnification, so that the
-beam lands off centre. At the microscope, that part does not run.
-
-A rehearsal on the simulated NEOARM runs on the CPU. Run it from the folder scripts/:
-JAX_PLATFORMS=cpu python centre_beam.py
+Run a rehearsal on the CPU from the folder scripts/: JAX_PLATFORMS=cpu python centre_beam.py
 The script reads neoarm_response.json and the recording from the folder above scripts/.
 """
 
@@ -54,7 +47,7 @@ from jemwrap.control import (  # noqa: E402
     take_frame,
 )
 from microscope_functions import (  # noqa: E402
-    bring_to_zero,
+    centre_beam,
     check_binning,
     enter_mode,
     find_beam,
@@ -76,11 +69,12 @@ MODE_NAMES = {MAG: "MAG", DIFF: "DIFF"}
 RESPONSE = json.loads((Path(__file__).resolve().parents[1] / "neoarm_response.json").read_text())
 # The beam counts as centred within this many pixels of the middle. The value is a choice.
 CENTRED_PX = 10
-# The first nudge of each deflector for the measured steps, and its largest change in one step, in
-# DAC units. One unit of PLA moves the beam about a twentieth as far as one unit of CLA1 at the
-# middle magnification (neoarm_response.json). The values are choices.
+# The first nudge of each deflector for the measured steps, in DAC units. One unit of PLA moves the
+# beam about a twentieth as far as one unit of CLA1 at the middle magnification
+# (neoarm_response.json). The values are choices.
 TRIAL_DAC = {"CLA1": 20, "PLA": 1000}
-LARGEST_STEP_DAC = {"CLA1": 400, "PLA": 20000}
+# The measured steps stop after this many. The value is a choice.
+MAX_CENTRING_STEPS = 5
 # The wait after the change of the deflector, before the frame. This time is a choice.
 SETTLE_DEFLECTOR_S = 0.2
 # The rehearsal selects the console's magnification selector 15, X60k. The fitted recording did not
@@ -89,7 +83,8 @@ REHEARSAL_MODE, REHEARSAL_SELECTOR = MAG, 15
 # The recording that notebook 2 fitted. The rehearsal takes the balances of its first line,
 # because the values in neoarm_response.json hold only for these balances.
 REHEARSAL_RECORDING = (
-    Path(__file__).resolve().parents[1] / "recordings/lens_changes_simulated_aligned_2026-11-25.csv"
+    Path(__file__).resolve().parents[1]
+    / "recordings/lens_changes_simulated_aperture_2026-11-30.csv"
 )
 # The simulated NEOARM has no time to settle, so a rehearsal does not wait.
 if SIMULATED:
@@ -152,15 +147,11 @@ try:
         miss = np.hypot(x, y)
         print(f"after the model's step: ({x:.1f}, {y:.1f}) px from the middle, {miss:.1f} px off")
     if np.isnan(x) or np.hypot(x, y) > CENTRED_PX:
-        centre = bring_to_zero(
-            monitor,
-            (deflector,),
-            lambda: np.array(find_beam(take_frame(monitor))[:2]),
-            TRIAL_DAC[deflector],
-            LARGEST_STEP_DAC[deflector],
-            CENTRED_PX,
-            SETTLE_DEFLECTOR_S,
-        )
+        for _ in range(MAX_CENTRING_STEPS):
+            centre_beam(monitor, deflector, TRIAL_DAC[deflector], SETTLE_DEFLECTOR_S)
+            centre = np.array(find_beam(take_frame(monitor))[:2])
+            if np.hypot(*centre) <= CENTRED_PX:
+                break
         print(f"after the measured steps: {np.hypot(*centre):.1f} px off")
     now = tuple(int(v) for v in read_value(monitor, f"deflectors.{deflector}"))
     print(f"{deflector} now {now}")

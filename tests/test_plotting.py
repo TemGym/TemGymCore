@@ -2,6 +2,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -561,3 +562,33 @@ def test_geometric_solenoid_envelope_matches_native_endpoint_after_clipping():
     end = run_to_end_vmapped(survivors, column)
     x = np.asarray(end.x) * np.cos(-lens.q) + np.asarray(end.y) * np.sin(-lens.q)
     np.testing.assert_allclose(segments[-1][1][-1], [x.min(), x.max()], rtol=2e-5, atol=1e-12)
+
+
+@pytest.mark.parametrize("rotation", [0.5, 2.5])
+@pytest.mark.parametrize("kind", ["pole piece", "Glaser"])
+def test_rays_through_a_thick_lens_meet_at_its_principal_planes(kind, rotation):
+    # At 2.5 rad the principal planes of both lenses cross: the second lies before the first.
+    from temgym_core.components import GlaserLens, PolePieceLens
+    from temgym_core.components.lenses import compute_Rc_from_voltage
+    from temgym_core.plotting import trace_ray_paths
+
+    current = rotation / float(compute_Rc_from_voltage(200e3))
+    if kind == "pole piece":
+        lens = PolePieceLens(z=0.1, turns=1.0, current=current, gap=0.01, bore_radius=0.004)
+    else:
+        lens = GlaserLens(z=0.1, turns=1.0, current=current, half_width=0.005, focusing=1.5)
+    n = 5
+    rays = Ray(
+        x=jnp.linspace(-1e-3, 1e-3, n), y=jnp.linspace(2e-4, -2e-4, n),
+        dx=jnp.linspace(1e-3, -1e-3, n), dy=jnp.zeros(n),
+        z=jnp.zeros(n), pathlength=jnp.zeros(n), voltage=jnp.full(n, 200e3),
+    )
+    z, x_rot = trace_ray_paths([Plane(z=0.0), lens, Plane(z=0.3)], rays, ray_coordinate="x_rot")
+    _, y_rot = trace_ray_paths([Plane(z=0.0), lens, Plane(z=0.3)], rays, ray_coordinate="y_rot")
+    # The steps: the input rays, two steps for each component. The lens's are 3 and 4.
+    first_plane, second_plane = (float(p) for p in lens.principal_planes(200e3))
+    np.testing.assert_allclose([z[3], z[4]], [first_plane, second_plane], atol=1e-12)
+    np.testing.assert_allclose(x_rot[3], x_rot[4], atol=1e-12)
+    np.testing.assert_allclose(y_rot[3], y_rot[4], atol=1e-12)
+    if rotation == 2.5:
+        assert second_plane < first_plane

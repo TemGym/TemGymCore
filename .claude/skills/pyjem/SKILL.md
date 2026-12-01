@@ -88,6 +88,24 @@ that a script must not change, and sets the start values back. The principal dec
     Run the script on the simulated microscope and report the output before you hand the
     script over.
 
+11. **Follow the guide's procedure.** Before a script invents a procedure, read the step in
+    `design/alignment_guide.md`. Note its magnifications, its order, what it iterates (x then y,
+    and both again) and its end point. Do what it says. The docstring names every place where the
+    script departs from it, with the reason. The tilt balance once started at X15k, where the
+    guide starts at 200K. It took 2450 frames where 108 do.
+12. **Do what an operator does, in the operator's words.** A function is named after the
+    guide's step or the operator's action: `find_pivot_point`, `find_gun_tilt`,
+    `find_aperture_centre`, `centre_beam`, `oscillation`. Shared machinery is named after its
+    result: `remove_misalignment`, `change_setting_keeping_beam_centred`. Use the guide's verbs
+    (adjust, minimise, centre) and its nouns (setting, misalignment), not vague ones such as turn,
+    knob or watched. An operator changes a balance a little at a time and
+    follows the beam with BEAM SHIFT, so a script does too. When the beam leaves the SightX, an
+    operator looks for it in widening circles (`find_lost_beam`) or makes the wobble smaller. A
+    script does the same before it gives up.
+13. **Show the run.** A script that aligns gets a notebook. The notebook shows each frame that
+    the script takes, with the values that it sets. It also has a console where a person practises
+    the same step by hand on the simulated microscope (`notebooks/alignment_tilt_balance.ipynb`).
+
 ## Safety
 
 jemwrap does the checks that every script needs. It refuses a key that is not settable and a

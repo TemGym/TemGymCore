@@ -168,6 +168,9 @@ CENTRED_PX = 20
 BEAM_RMS_PX = (20, 60)
 FIRST_CL3_STEP_DAC = 500
 SIZING_STEPS = 10
+# At a new spot size, CL3 climbs toward the focus by at most this many steps of FIRST_CL3_STEP_DAC,
+# about 9000 units. The real NEOARM needed up to 8600 units above the console's CL3 (above).
+MAX_CLIMB_STEPS = 18
 # The script waits for the column to settle. It waits longest after a change between MAG and
 # DIFF, because then every lens changes. The waits are choices.
 SETTLE_MODE_S = 2.0
@@ -233,6 +236,11 @@ def record_frame(monitor, state, setting, role, deflector="", kick=(0, 0)):
     table.writerow(line | state)
     table_file.flush()
     return beam
+
+
+def lit_pixels(frame):
+    """Return the number of pixels of a frame at half its brightest pixel or more."""
+    return np.count_nonzero(frame >= 0.5 * frame.max())
 
 
 def set_lens_from_below(monitor, name, dac):
@@ -377,10 +385,11 @@ def trial_kick(monitor, state, setting, deflector, kick):
 def measure_response(monitor, state, setting, deflector):
     """Return how far the beam moves, in px per DAC unit, for a change of ``deflector``.
 
-    The result is a 2 x 2 matrix. Its first column is the move (x, y) for a change along x, and its
-    second column is the move for a change along y. Trial kicks give it. The x trial is the first
-    that moves the beam SMALLEST_TRIAL_PX. The y trial starts at the same size. Where it loses the
-    beam both ways, y is the stronger direction, and the next smaller trial follows.
+    The result is a 2 x 2 matrix. Its first column is how far the beam moves on the SightX (x, y)
+    for a change along x. Its second column is the same for a change along y. Trial kicks give it.
+    The x trial is the first that moves the beam SMALLEST_TRIAL_PX. The y trial starts at the
+    same size. Where it loses the beam both ways, y is the stronger direction, and the next smaller
+    trial follows.
     """
     start_px = np.array(record_frame(monitor, state, setting, "trial", deflector)[:2])
     if not np.all(np.isfinite(start_px)):
@@ -578,6 +587,26 @@ try:
                 for spot in SPOTS:
                     go_to_selector(monitor, MAG, SPOT_SELECTOR, spot)
                     setting = f"{label}, spot {spot}"
+                    # At some spot sizes the console's CL3 lies below the condenser focus, and the
+                    # beam may overfill the SightX. There the beam shrinks as CL3 rises. CL3 rises
+                    # by steps of FIRST_CL3_STEP_DAC while the lit pixels fall or fill the frame,
+                    # at most MAX_CLIMB_STEPS. A step that does neither is undone.
+                    cl3 = int(read_value(monitor, "lens.CL3"))
+                    lit_px = lit_pixels(take_frame(monitor))
+                    for _ in range(MAX_CLIMB_STEPS):
+                        higher_cl3 = min(cl3 + FIRST_CL3_STEP_DAC, DAC_MAX)
+                        set_lens_from_below(monitor, "CL3", higher_cl3)
+                        frame = take_frame(monitor)
+                        higher_lit_px = lit_pixels(frame)
+                        if not (higher_lit_px < lit_px or higher_lit_px == frame.size):
+                            set_lens_from_below(monitor, "CL3", cl3)
+                            break
+                        cl3, lit_px = higher_cl3, higher_lit_px
+                    # A new spot size moves the beam and changes its size, as a new selector
+                    # setting does. The script finds and sizes it the same way.
+                    *_, rms = search_for_beam(monitor, setting, "check", "CLA1", selector_before[0])
+                    if np.isinf(rms):
+                        size_beam(monitor, setting, "CLA1", selector_before[0])
                     state = read_state(monitor)
                     response = measure_response(monitor, state, setting, "CLA1")
                     centre_beam(monitor, setting, "CLA1", response)

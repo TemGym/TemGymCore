@@ -68,7 +68,12 @@ Read these before the first line of code, each time. Do not work from memory.
    `plot_model(components, rays=..., plot_params=legacy_beam_plot_params(...))` from
    `temgym_core.plotting`. Do not draw a column with matplotlib calls of your own, and do
    not use `plot_model_plotly`, `plot_ray_bundle` or `plot_abcd_profile` unless David asks.
-   Change the look through the arguments of `legacy_beam_plot_params`.
+   Change the look through the arguments of `legacy_beam_plot_params`. This holds for every
+   view of rays, also a small one in a console or a close view of one plane. Draw the column
+   with `plot_model` on each axis, then add the traced paths of `trace_ray_paths` on top, as
+   `ray_views.sides_picture` does. Lens heights drawn with `axhline` and rays drawn from your
+   own arithmetic are a column of your own (the principal, 2026-11-30: "you are not using temgym
+   plotting style").
 2. **Look at every figure before handing over.** Save the figure to a file and open the
    image. Check each item:
    - Every title, axis label, tick label, legend and component label is fully inside the
