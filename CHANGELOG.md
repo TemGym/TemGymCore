@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `PolePieceLens.principal_planes(voltage)` and `GlaserLens.principal_planes(voltage)` give the
+  positions of a thick lens's two principal planes, from its transfer matrix. For a strong lens
+  the second plane can lie before the first.
+- The legacy plot (`plot_model`, `plot_model_plotly`) and `trace_ray_paths` draw a ray through a
+  `PolePieceLens` or `GlaserLens` to its first principal plane and on from its second, so the ray
+  no longer jumps at the lens's centre plane. `plot_model` marks the two planes as dashed lines.
 - `ABCDTransfer` takes an optional `length` (metres, default 0). The map then spans a region of
   the column: a ray at the entrance `z` leaves at `z + length`. The legacy plot draws such a
   region as a box. A long transfer block, such as a corrector that is off (free space) or that

@@ -11,18 +11,22 @@ in `design/examples.md`, and the record of how this version was built in
 
 - `scripts/`: every script that runs at the microscope, the functions they share
   (`microscope_functions.py`), the simulated NEOARM (`simulated_neoarm.py`, with
-  `hidden_condenser.json`), and the two fits of the start values (`fit_condenser.py`,
+  `neoarm_truth.json`), and the two fits of the start values (`fit_condenser.py`,
   `fit_projector_lenses.py`).
 - `notebooks/`: notebook 1 (`neoarm_model.ipynb`), notebook 2 (`neoarm_fit.ipynb`),
-  `alignment.ipynb` and `alignment_window.ipynb`.
+  `alignment.ipynb`, and one practice notebook per alignment (`alignment_gun.ipynb`,
+  `alignment_condenser_aperture.ipynb`, `alignment_condenser_stigmator.ipynb`,
+  `alignment_tilt_balance.ipynb`, `alignment_shift_balance.ipynb`). Their console is
+  `alignment_console.py`, its ray views `ray_views.py`. The checks of the balance scripts are in
+  `notebooks/checks/`.
 - `recordings/`: the small tables that the fits read. The console's lens tables of 2026-11-17
   (`console_tables_2026-11-17.json`), the real recordings of 2026-11-10 that set the start
   values, and the simulated recording that notebook 2 fits.
 - `neoarm_column_diagram.json`: the positions of the column's parts, read from the
   engineering drawing.
 - `condenser.json` and `projector_lenses.json`: the start values that `fit_condenser.py` and
-  `fit_projector_lenses.py` write and notebook 1 reads. `hidden_condenser.json` belongs to the
-  simulated NEOARM.
+  `fit_projector_lenses.py` write. Notebook 2 starts from them, as from the
+  estimates of the first day at the real NEOARM.
 - `neoarm_fit.json` and `neoarm_response.json`: what notebook 2 writes.
 - `output/` (frames that the scripts save) and `data/` (the real frames and zips of the
   sessions of 2026-11-10 to 2026-11-18) are kept on this disk only. Git ignores both.
@@ -51,13 +55,16 @@ history keeps them.
 - The simulated NEOARM can hold a specimen: `install_simulated_neoarm(specimen=CROSS_GRATING)`
   shows its shadow (rays), and `wave_beamlets=127` images it with one coherent Gaussian beam
   through the whole column (about 0.08 s a frame on the GPU after a first compilation of about
-  9 s). `condenser_hole=4` selects the 10 um condenser aperture, which limits the beam.
+  9 s). `condenser_hole=4` selects the 10 um condenser aperture. Every hole limits the beam.
+  The aperture centring uses the 10 um hole, because with hole 1 its CL3 swing overfills the
+  SightX.
 - Each rehearsal from the command line starts a new simulated NEOARM, in the state of the
   console's MAG 40k row. Nothing carries over from one script to the next. At the microscope it
   does. The simulated NEOARM's gun has drifted since its alignment. So `centre_aperture.py`,
   `record_lens_changes.py` and the gold ruler find no beam when they run alone. Rehearse them after
   `gun_alignment.py` on one simulated NEOARM, in one Python session, as `alignment.ipynb` does.
-  `gun_alignment.py`, `stigmators.py`, the balance scripts and `centre_beam.py` run alone.
+  `gun_alignment.py`, `condenser_stigmator.py`, the balance scripts and `centre_beam.py` run
+  alone. Alone, the condenser stigmator also sees the objective stigmator's error (see below).
 
 Words used below:
 
@@ -85,22 +92,21 @@ with no model. Then the recording and the fit give a predictor of the microscope
    simulated NEOARM and checks the step's end point. It runs every step twice, as the guide
    advises. Steps without a script say why.
 2. **The scripts it runs**, the same files that run at the microscope, in this order:
-   - `gun_alignment.py`: the gun's shift and tilt (GunA1, GunA2), set together. Then a change
-     from spot size 5 to 1 does not move the beam, and the anode wobbler only breathes it (E27).
-     It runs first. On the simulated NEOARM the drifted gun sends the beam past the small
-     aperture hole.
+   - `gun_alignment.py`: GUN TILT (GunA2) turns until the anode wobbler leaves the beam still.
+     Then GUN SHIFT (GunA1) turns until spot size 5 to 1 hardly moves it (E27). It stops where the
+     aperture would cut the spot-5 beam. It runs first. On the simulated NEOARM the drifted gun
+     sends the beam past the small aperture hole.
    - `centre_aperture.py`: the condenser aperture selected on the console, centred so that CL3
      through the crossover does not move the beam (E21).
-   - `stigmators.py`: the condenser and objective stigmators (CLs, OLs), set together. Then the
-     spot is round before and after the condenser's crossover, and through a small objective
-     defocus (E28).
+   - `condenser_stigmator.py`: COND STIG (CLs) until the spot is round before and after the
+     condenser's crossover (E28). The objective stigmator waits with the objective lens.
    - `tilt_balance.py` and `shift_balance.py`: the condenser pivot points (E10). The tilt balance
      comes first, as in the guide. The shift balance works in DIFF and keeps the pattern in the
      middle with the projector deflector PLA. Each script steps its balance along the measured
-     slope of the swing and halves the step after a step that does not help. So it makes no
+     slope of the oscillation and halves the step after a step that does not help. So it makes no
      assumption about how the balance acts (E29).
    - `ht_centre.py`: the condenser alignment tilt (CLA2) with the HT wobbler, on a specimen with
-     features in focus (E24). It stops where CLA2 cannot lower the swing and reports the rest.
+     features in focus (E24). It stops where CLA2 cannot lower the oscillation and reports the rest.
 
 ### Part 2: the predictor
 
@@ -112,8 +118,10 @@ with no model. Then the recording and the fit give a predictor of the microscope
    for now (E15 is set aside). It saves every frame and a table in
    `output/record_lens_changes/<time>/`. The
    recording that notebook 2 uses is
-   `recordings/lens_changes_simulated_aligned_2026-11-25.csv`. It was taken after the whole
-   alignment of part 1, in one session on one simulated NEOARM.
+   `recordings/lens_changes_simulated_aperture_2026-11-30.csv`. The simulated NEOARM was set
+   straight to its aligned state for it. The gun, the aperture's centre, both stigmators and both
+   balances had their right values. The alignment scripts were made for a far smaller beam
+   and do not yet run on this one.
 4. **`neoarm_fit.ipynb` (notebook 2): the fit.** It fits the model to the recording and predicts
    settings that were not in the fit (E1, E2, E3, E9, E14, E17, E19, E25). It leaves the
    objective's focus series out, and E15 is set aside with the objective lens (2026-11-24). It
@@ -130,17 +138,30 @@ with no model. Then the recording and the fit give a predictor of the microscope
 
 ### Other tools
 
-- `neoarm_model.ipynb` (notebook 1): the column as TemGym components, with the start values of
-  the fit. Its lenses are Glaser lenses, as in notebook 2. It holds the corrector off, as
-  notebook 2 and `fit_condenser.py` do.
-- `balance_versions.ipynb`: the two balance scripts on six versions of how the balance acts. No
-  source says how the NEOARM's balance acts with the wobbler off (E29).
-- `alignment_window.ipynb`: runs one script and shows, while it runs, the fitted column, the
-  SightX frame with the model's beam, and what the script prints (E11).
+- `neoarm_model.ipynb` (notebook 1): the ground truth of the rehearsal, our best guess of the
+  real NEOARM. Its lenses are pole-piece lenses, fitted to the console's labels, with positions
+  moved within a column's tolerances. It writes `scripts/neoarm_truth.json`, which the simulated
+  NEOARM reads. Notebook 2 never reads it.
+- `alignment_<name>.ipynb`: one alignment each, for the gun, the condenser aperture, the condenser
+  stigmator and the two balances. Each shows the script and the functions it calls. Then a console
+  shows the simulated SightX with the test running, and the DAC values. It has keys and buttons for
+  a person, Misalign, Automate (the script, frame by frame) and a TemGym ray view of the test.
+- `checks/balance_versions.ipynb`: the two balance scripts on six versions of how the balance acts.
+  No source says how the NEOARM's balance acts with the wobbler off (E29).
+- `record_balance_law.py` and `checks/balance_law.ipynb`: a recording of about 60 frames that steps
+  TiltBal at X200k and ShiftBal at 150 cm, and the notebook that names the simulated version
+  closest to it.
+- `calibrate_cla2_tilt.py` and `calibrate_cla2_tilt.ipynb`: the beam tilt of CLA2 in radians per
+  DAC unit, and its inverse (E31). On a gold film in DIFF at 80 cm, with the beam parallel and the
+  rings sharp, PLA centres the pattern, the 111 ring gives mrad per px, and CLA2 kicks each way.
+  The script changes only PLA and CLA2. The notebook shows the script, runs it, and checks it. A
+  console at its end shows the SightX, the DAC values and a TemGym view of CLA2's tilt.
 - `microscope_functions.py`: the functions that more than one script needs. They find the beam
-  and its shape, centre it, find a lost beam, wobble a deflector and set a balance. They also
-  bring any deflectors to where a measured vector is zero (`bring_to_zero`), bring a lens from
-  below, and measure a shift of features.
+  and its shape, centre it, find a lost beam, wobble a deflector and set a balance. Each named step
+  (`find_pivot_point`, `find_aperture_centre`, and `find_gun_tilt` in the gun script) calls
+  `remove_misalignment`. It changes a setting (a balance, GUN TILT, the aperture, COND STIG) until
+  the misalignment the step measures is smallest. They also bring a lens from below and measure a
+  shift of features.
 
 ## At the NEOARM for the first time
 
@@ -162,23 +183,32 @@ The scripts have run only on the simulated NEOARM. Before the first real run:
 
 What may differ at the real NEOARM:
 
-- The anode (A2) wobbler: `gun_alignment.py` takes two frames with it on and reads the swing from
-  their difference. The simulated wobbler changes side at each frame. A real one may swing
-  continuously, and then the swing's sign changes from one measurement to the next. Check that the
-  wobbler and the frames keep step before trusting the gun's result.
-- How a balance acts with the wobbler off is not known (`balance_versions.ipynb`). A short
-  measurement answers it. Step TiltBal and ShiftBal with the wobbler off and with CLA2 or CLA1
-  moved, and watch an x wobble for a swing along y (the console's ANGLE BALANCE).
-- `set_balance` leaves a balance alone below a swing of 0.5 px, a value from the simulator's
-  noise of about 0.1 px. With more noise at the real SightX, the balance scripts may end each
-  magnification by halving their step to one unit, which takes longer.
-- The objective stigmator reads the shadow of a converged beam through a small OLf defocus. Check
-  it once against the FFT of a carbon film.
+- The anode (A2) wobbler: `gun_alignment.py` takes two frames with it on and reads the oscillation
+  from their difference. The simulated wobbler changes side at each frame. A real one may
+  oscillation continuously, and then the oscillation's sign changes from one measurement to the
+  next. Check that the wobbler and the frames keep step before trusting the gun's result.
+- How a balance acts is known only from the principal: turning it moves the beam with the wobbler
+  off, and the simulated NEOARM is built so. `record_balance_law.py` measures it. Then
+  `checks/balance_law.ipynb`, with `MEASURED` set to the recording's folder, names the closest
+  version.
+- The balance scripts stop at each magnification or camera length below an oscillation of 3 px, a
+  third of the 10 px limit. With more noise at the real SightX than the simulator's 0.1 px, they may
+  try more steps before they stop.
+- The change of spot size changes CL1 and SPOT ALIGN with the gun. On the simulated NEOARM it moves
+  the beam about 76 px at X25k even with the right gun. GUN SHIFT then ends about 400 units from the
+  right value, where spot size 5 to 1 moves the beam under 1 px (E27 asks for 10).
+- `shift_balance.py` keeps the console's DIFF FOCUS (IL1). On the simulated NEOARM the diffraction
+  focus lies about 700 to 850 units above the table's IL1. There the shift wobbler's minimum lies
+  about 4000 units of ShiftBal from the right value. A shift wobble cannot find the focus: IL1 and
+  ShiftBal both move the plane that the wobble checks, so one makes up for the other. A parallel
+  beam with sharp gold rings, as for `calibrate_cla2_tilt.py`, gives the focus.
+- The objective stigmator's error also stretches the converged spot. `condenser_stigmator.py`
+  then makes up for it with CLs. Run it after the objective stigmator has been set.
 
-- The HT wobbler's amplitude and frequency are not known. The simulated wobbler changes side at
-  each frame. A real one swings continuously, so a frame catches some point of the swing, or a
-  blur of it. `ht_centre.py` measures the spread of the features' positions over six frames.
-  Check by eye that the swing it reports matches what the screen shows.
+- The HT wobbler's amplitude and frequency are not known. The simulated wobbler changes side at each
+  frame. A real one oscillates continuously, so a frame catches some point of the oscillation, or a
+  blur of it. `ht_centre.py` measures the spread of the features' positions over six frames. Check
+  by eye that the oscillation it reports matches what the screen shows.
 - The wobble amplitudes of the balance scripts (`WOBBLE_DAC`) were chosen on the simulator. A
   balance whose wobble moves the beam less than 0.5 px is left as it is, and E10 then passes.
   If the real wobble is too small to see, raise `WOBBLE_DAC` before trusting that pass.
@@ -186,53 +216,71 @@ What may differ at the real NEOARM:
   dose on the SightX. Check the exposure first.
 - `centre_aperture.py` assumes that CL3 at X8000 puts the beam near its crossover, and it waits
   0.2 s after each aperture move. The aperture motor may need longer.
-- The beam-shift and beam-tilt ranges of CLA1 and CLA2 are assumptions (about 50 um and 38 mrad
+- The beam-shift and beam-tilt ranges of CLA1 and CLA2 are assumptions (about 50 um and 53 mrad
   over half the range). The real recording of 2026-11-10 agrees for CLA1.
 - In DIFF at the shortest camera lengths the recording kicks CLA2 by up to 20000 units, about
-  20 mrad of beam tilt on the simulator.
+  23 mrad of beam tilt on the simulator.
+- The condenser aperture of the model is 50 um in radius at the drawing's CLAperture (the
+  principal, 2026-11-30). No record gives the hole that was in, or its height. The parallel discs
+  of calimages.zip give only the hole's radius times the magnification below it. Note the hole on
+  the console at the first session.
+- `calibrate_cla2_tilt.py` needs the tilt balance done first. With TiltBal 600 units off, its
+  result on the simulated NEOARM is off by up to a half. Before it, make the beam parallel with CL3
+  and the rings sharp with the diffraction focus, by hand.
 
 ## What to expect on the simulated NEOARM
 
-The simulated NEOARM has the corrector off and a condenser matched to the console's spot table. It
-starts from a recent alignment that is nearly right, with every lens from below. Since the
+The simulated NEOARM runs the ground truth of notebook 1 (2026-11-29). Its pole-piece lenses are
+fitted to the console's labels, and their positions are moved within a column's tolerances. Its
+lenses sit off the axis, and its corrector is off. Its condenser is that of `fit_condenser.py`,
+with a 50 um aperture that sets the beam (2026-11-30). Its CL3 is weaker by 1.3 %, so that spot 2
+focuses 109 units below the console's CL3, as on the real NEOARM. Its balances share the whole
+coil current, so turning one moves the beam with the wobbler off too (the principal, 2026-11-30).
+It starts from a recent alignment that is nearly right, with every lens from below. Since the
 alignment, its gun has drifted, and its condenser and objective lenses are astigmatic.
 
-- `alignment.ipynb` (2026-11-25), before and after the first pass:
-  - the gun: spot size 5 to 1 moves the beam 14.6 px, then 0.9 px. The anode wobbler swings it
-    25.8 px, then 0.1 px.
-  - the aperture: the beam moves 14.1 px through the crossover, then 0.1 px.
-  - the stigmators: the condenser's spot has an ellipticity of 0.20, then 0.021. The objective's
-    part is 0.19, then 0.007.
-  - the tilt wobbler swings the beam 1.6 px at X30k, then 0.0 px. The shift wobbler swings the
-    spot 19.2 px at 80 cm, then 0.5 px.
-  - the HT wobbler swings the image 6.0 px, before and after `ht_centre.py`. CL1 and CL3 sit off
-    the axis, and the spot alignment has no script.
-  - The second pass changes nothing.
-- `balance_versions.ipynb`: on five of six versions of how a balance acts, both balance scripts
-  end under 10 px. On the version with turned coils they end at 30 px (MAG) and over 200 px
-  (DIFF). They say that the balance does not change that part.
-- Notebook 2 (2026-11-25, the recording after the whole alignment, Glaser lenses, without the focus
-  series, the corrector held off, from the corrector-off start of 2026-11-26). The best of 36
-  starts reaches a misfit of 341, with the mirror -1. Ten of the 18 starts with that mirror reach
-  it.
-  - E1 and E2: the kept-back MAG rows are within 0.21 px rms and the DIFF rows within 0.09 px.
-    The beam sizes are within 0.2 %.
-  - E3: the settings with several lenses moved at once are within 0.3 px.
-  - E14: spot 0 is within 1.1 px.
-  - E9 passes. With each held number moved by its plausible error, the refits move the kept-back
-    predictions by at most 0.10 px. The largest is the objective's focal length, 20 % longer.
-  - E25 passes. With each projector lens 3000 units outside the recorded range, the held numbers
-    move a prediction by at most 0.38 px.
-  - The check of the held numbers finds the seven expected freedoms. Two of them are among the
-    fitted numbers, one along x and one along y. Each moves the four projector lenses and the
-    camera to one side together. No prediction changes with them, and the allowed errors of the
-    lens centres hold them.
-  - Some fitted numbers are not the microscope's. The objective's gap ends at 0.011 mm, and the
-    pivot plane of CLA1 ends about 1000 mm above the specimen. Only the predictions are tested.
-  - The rulers give 7.91 nm per px at MAG X40k and 0.2287 mrad per px at DIFF row 10.
-  - The whole notebook takes about 6 minutes on a GPU.
-- `record_rulers.py`: the grating's period is 58.53 px and the gold 111 ring 46.58 px. The script
-  finds CL3 where the three gold rings match best.
+- `alignment.ipynb` (on the truth with hole 1 limiting the beam), before, after the first pass and
+  after the second:
+  - the gun: the anode wobbler oscillates the beam 175.8 px at X25k, then 0.7 px and 0.6 px. Spot
+    size 5 to 1 moves it 0.5 px and 0.3 px at X50k. Before, spot size 1 is off the SightX.
+  - the aperture: the beam moves 135.0 px through the crossover, then 0.3 px and 0.7 px.
+  - the condenser stigmator, with the objective stigmator right: the spot's ellipticity is 0.83,
+    then 0.001 and 0.001.
+  - the tilt wobbler oscillates the beam 25.3 px, then 0.0 px. The shift wobbler oscillates the spot
+    3.8 px, then 1.2 px.
+  - the HT wobbler oscillates the image 1.5 px, then 0.8 px and 0.9 px.
+- `checks/balance_versions.ipynb` (2026-11-30): on five of six versions of how a balance acts, both
+  balance scripts end under 10 px. On the version with turned coils the tilt balance stops with an
+  error: the wobble at X200k takes the beam off the SightX before TiltBal changes.
+- `checks/balance_law.ipynb` (2026-11-30): the four numbers tell all six versions apart, and the
+  recording of the version as built is closest to the version as built.
+- `centre_beam.py` (2026-11-30): the rehearsal uses X60k, a row that the recording did not use.
+  There the model's step brings the beam from (135.6, 194.9) px to 5.1 px from the middle (E4).
+- Notebook 2 (2026-11-30, the recording `lens_changes_simulated_aperture_2026-11-30.csv`, Glaser
+  lenses and a condenser aperture, without the focus series, the corrector held off). The best of
+  36 starts reaches a misfit of 1963, with the mirror -1, after six new runs of its starts. 14 of
+  the 18 starts with that mirror reach it, and their predictions agree within 0.8 px. The aperture
+  ends at 50.9 um.
+  - E1 and E2: the kept-back MAG rows are within 0.35 px rms and the DIFF rows within 0.49 px.
+    The beam sizes are within 0.2 % at the median and 0.5 % at most (E33).
+  - E3: the settings with several lenses moved at once are within 1.5 px.
+  - E14: spot 0 is within 1.9 px.
+  - E9 passes. Each held number goes wrong by its plausible error, and the fit follows. The
+    kept-back predictions then move by at most 0.56 px, most at spot 0 (the aperture's centre).
+    A refit with nothing changed moves them by 0.36 px, the refits' own noise.
+  - E25 passes: no held number moves a prediction outside the recorded range by over 1 px.
+  - The check of the held numbers finds the seven expected freedoms, two of them among the
+    fitted numbers. No prediction changes with them.
+  - Some fitted numbers are not the microscope's. The objective's gap ends at 0.040 mm, IL3's
+    ampere-turns at twice the start, and the pivot plane of CLA1 about 330 mm above the specimen.
+    Only the predictions are tested.
+  - The rulers give 6.324 nm per px at MAG X40k and 0.4037 mrad per px at DIFF row 10.
+  - The whole notebook takes about 10 minutes on a GPU.
+- `record_rulers.py`: the grating's period is 73.2 px, what a nominal X40k gives, and the gold 111
+  ring 26.4 px. The script finds CL3 at the smallest diffraction spot.
+- `calibrate_cla2_tilt.ipynb` (2026-11-30): 1.148 urad per unit of CLA2 x against the truth's
+  1.142, and 1.079 against 1.072 for y (E31). The parallel disc at the specimen is 0.83 to 0.98 of
+  the real one at every spot (E32).
 
 ## What this version does not do
 
@@ -243,9 +291,9 @@ alignment, its gun has drifted, and its condenser and objective lenses are astig
   alignment guide have no script. The guide has no procedure for the spot alignment. The
   corrector's beam tilt is set in its own software. The diff focus waits for a discussion with
   the principal.
-- The objective stigmator uses the beam itself (`stigmators.py`). The guide uses the FFT of an
-  image of amorphous carbon. On the simulated NEOARM the FFT shows no rings, because the rings
-  need a defocus that the simulated objective does not follow.
+- The objective stigmator has no script now (2026-11-30). The guide uses the FFT of an image of
+  amorphous carbon. On the simulated NEOARM the FFT shows no rings, because the rings need a
+  defocus that the simulated objective does not follow.
 - Alignment that involves the objective lens is set aside for now (2026-11-23): OLf far from its
   row, image focus and the rotation centre. The objective stigmator came back (2026-11-25). The
   objective's focus series is also out of the fit, and E15 is set aside (2026-11-24). With the

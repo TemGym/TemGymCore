@@ -113,6 +113,8 @@ skill:
 5. No rhetorical shapes ("X, not Y", "not just X but Y", "hence", "thus", "note that").
 6. One name for one thing.
 7. Keep the doubt that the facts have: "may", "about" and "is not known" stay.
+8. No bare "move". "CLA2 moves the pattern" is vague. Say how far and where ("the beam moves 40 px
+   on the SightX"), or say how: CLA2 tilts the beam, CL3 rises 500 units.
 
 ## In the chat
 

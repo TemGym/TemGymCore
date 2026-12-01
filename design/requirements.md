@@ -799,7 +799,8 @@ Status of 2026-11-23 (the principal's review):
     its focus series stay set aside (E15).
   - One shared routine, `bring_to_zero`, sets any deflectors so that a measured vector goes to
     zero. The gun, the stigmators and the centring use it. `centre_beam.py` takes the model's
-    step first and then measured steps (E30).
+    step first and then measured steps (E30). Since 2026-11-30 `remove_misalignment` does this for
+    every alignment, the balances too, and `centre_beam.py` repeats `centre_beam`.
   - The specimen for the objective stigmator was to be gold particles on amorphous carbon,
     built from TemGym's parts. `[assumed]` The Thon rings of amorphous carbon need a defocus of
     several micrometres, and the simulated objective does not follow OLf that far (the item

@@ -1,19 +1,20 @@
 {
- "source": "fit_condenser.py: CL1 and CL3 fit to beam_per_magnification.zip (2026-11-10) and the parallel settings of calimages.zip, CM at 26624 (alpha 1)",
- "units": "lengths along the axis in L; source size in metres; spread in metres per L",
- "misfit": 3.316895022237539,
- "note": "The data do not determine source_size; the fit drives it to zero.",
+ "source": "fit_condenser.py: CL1 and CL3 fit to beam_per_magnification.zip (2026-11-10) and the parallel settings and disc widths of calimages.zip, CM at 26624 (alpha 1), a 50 um condenser aperture at the drawing's CLAperture",
+ "units": "lengths along the axis in L; source size and aperture radius in metres",
+ "misfit": 7.422367009699111,
+ "note": "The fit drives source_size to zero. The aperture sets the beam's width.",
  "ampere_turns_per_dac": 0.08115656590774598,
  "pole_gap": {
-  "CL1": 0.02881372719054585,
-  "CL3": 0.04648034318584816,
-  "CM": 0.08495430018381978
+  "CL1": 0.02870364213343045,
+  "CL3": 0.04673726710621514,
+  "CM": 0.08554019787085633
  },
  "bore_radius": {
-  "CL1": 0.0013912609573461887,
-  "CL3": 0.010998024730710671,
-  "CM": 0.0013906209653544576
+  "CL1": 0.0013910122777971486,
+  "CL3": 0.010857019854261685,
+  "CM": 0.0013857874992584543
  },
- "source_size": 9.289805737844909e-137,
- "source_spread": 7.088902144514807e-05
+ "source_size": 0.0,
+ "aperture_radius_m": 5e-05,
+ "aperture_z": -0.5855026086956522
 }
