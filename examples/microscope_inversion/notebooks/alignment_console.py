@@ -1236,6 +1236,30 @@ def open_console(script, name, condenser_hole=1):
             off = rng.integers(-alignment.misalign_dac, alignment.misalign_dac + 1, size=right.size)
             put(setting, right + off)
         centre_beam_again()
+        state["swing_after_misalign_px"] = beam_swing_px()
+
+    def beam_swing_px():
+        """Run the test once. Return how far apart its frames put the beam on the SightX (px)."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            frames = test().frames()
+        centres_px = np.array([microscope_functions.find_beam(frame)[:2] for frame in frames])
+        between_px = np.linalg.norm(centres_px[:, None] - centres_px[None], axis=-1)
+        return float(np.nanmax(between_px)) if np.isfinite(between_px).any() else np.nan
+
+    def check():
+        """Print how far the test moves the beam now, and right after Misalign, beside the settings'
+        distance from their right values."""
+        swing_px = beam_swing_px()
+        lines = [f"test {test().name}: the beam moves {swing_px:.1f} px on the SightX now"
+                 if np.isfinite(swing_px) else f"test {test().name}: the beam is off the SightX"]
+        if np.isfinite(state.get("swing_after_misalign_px", np.nan)):
+            lines[0] += f", {state['swing_after_misalign_px']:.1f} px right after Misalign"
+        for label, setting in alignment.settings.items():
+            right = np.atleast_1d(np.array(alignment.right.get(setting, read(setting))))
+            lines.append(f"{label} is off by {as_text(read(setting) - right)} units")
+        with printed:
+            printed.clear_output()
+            print("\n".join(lines))
 
     def show_still(frame, lines, with_mark=True):
         """Show one frame on the screen, with the script's last ``lines`` beside it.
@@ -1319,15 +1343,9 @@ def open_console(script, name, condenser_hole=1):
         widget.on_click(press)
         return widget
 
-    def steps(setting, axis, direction):
-        """Return four buttons that change ``setting`` along one axis, by small and large steps."""
-        small, large = alignment.step_dac
-        return [button(f"{axis} {units:+d}".strip(),
-                       lambda units=units: change_setting(setting, direction, units))
-                for units in (-large, -small, small, large)]
-
     # The arrow keys, while the mouse is over the picture: the test's setting, or with Shift the
-    # centring deflector. T changes the test, + and - the magnification or camera length.
+    # centring deflector. T changes the test, + and - the magnification or camera length, [ and ] the
+    # wobble. Ctrl makes the step large.
     arrows = {"ArrowLeft": (X, -1), "ArrowRight": (X, 1), "ArrowDown": (Y, -1),
               "ArrowUp": (Y, 1)}
 
@@ -1340,6 +1358,10 @@ def open_console(script, name, condenser_hole=1):
             setting = (f"deflectors.{alignment.centring}" if event.get("shiftKey")
                     else alignment.settings[test().setting])
             change_setting(setting, direction, sign * size)
+        elif key == "[" and "amplitude" in state:
+            scale_wobble(0.5)
+        elif key == "]" and "amplitude" in state:
+            scale_wobble(2.0)
         elif key.lower() == "t":
             choose_test(state["test"] + 1)
         elif key in ("+", "=") and not alignment.stem:
@@ -1353,15 +1375,7 @@ def open_console(script, name, condenser_hole=1):
     keys = Event(source=screen, watched_events=["keydown"], prevent_default_action=True)
     keys.on_dom_event(on_key)
 
-    centring_name = {"CLA1": "BEAM SHIFT (CLA1)", "PLA": "DIFFRACTION SHIFT (PLA)"}
     rows = []
-    for label, setting in list(alignment.settings.items()) + [
-        (centring_name[alignment.centring], f"deflectors.{alignment.centring}")
-    ]:
-        if read(setting).size == 1:
-            rows.append((label, steps(setting, "", X)))
-        else:
-            rows += [(f"{label} x", steps(setting, "x", X)), (f"{label} y", steps(setting, "y", Y))]
     if alignment.centres_beam:
         rows.append(("", [button("centre the beam", centre_beam_again)]))
     if alignment.buttons:
@@ -1372,16 +1386,12 @@ def open_console(script, name, condenser_hole=1):
     if len(alignment.tests) > 1:
         rows.append(("test", [button(each.name, lambda index=index: choose_test(index))
                               for index, each in enumerate(alignment.tests)]))
-    if "amplitude" in state:
-        rows.append(("wobble", [button("wobble smaller", lambda: scale_wobble(0.5)),
-                                button("wobble larger", lambda: scale_wobble(2.0))]))
-    setting_word = "magnification" if alignment.mode == 0 else "camera length"
-    if not alignment.stem:
-        rows.append((setting_word, [button(f"{setting_word} -", lambda: change_selector(-1)),
-                                    button(f"{setting_word} +", lambda: change_selector(1))]))
     misalign_buttons = [button("Misalign", misalign)] if alignment.right else []
-    rows.append(("", [*misalign_buttons, button("Automate", automate),
+    rows.append(("", [*misalign_buttons, button("Automate", automate), button("Check", check),
                       button("show the answer", toggle_answer)]))
+    rows.append(("", [ipywidgets.Label(
+        "Keys over the picture: arrows change the setting, Shift the beam shift, Ctrl a large step, "
+        "T the test, + and - the magnification, [ and ] the wobble.")]))
     label_width = ipywidgets.Layout(width="220px")
     controls = ipywidgets.VBox(
         [ipywidgets.HBox([ipywidgets.Label(label, layout=label_width), *row])

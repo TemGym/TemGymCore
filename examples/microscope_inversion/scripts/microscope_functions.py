@@ -469,12 +469,13 @@ def set_perturbed(monitor, perturbing, value, settle_s):
         set_and_wait(monitor, perturbing, value, settle_s)
 
 
-def measure_beam_shift_per_unit(monitor, perturbing, values, settle_s):
-    """Set a control, such as CLA2, to each of values and fit the beam centres with a plane.
+def measure_beam_shift_per_unit(monitor, perturbing, offsets_dac, settle_s):
+    """Set a control, such as CLA2, to offsets_dac from its value and fit the beam centres.
 
     Return the plane's slopes (px per unit), from the values that keep the beam on the SightX.
     """
     at_rest = read_value(monitor, perturbing)
+    values = np.atleast_1d(np.array(at_rest, dtype=int)) + offsets_dac
     before = np.array(find_beam(take_frame(monitor))[:2])
     centres_px = []
     for value in values:
@@ -484,7 +485,7 @@ def measure_beam_shift_per_unit(monitor, perturbing, values, settle_s):
     after = np.array(find_beam(take_frame(monitor))[:2])
     frame_times = np.arange(1, len(values) + 1) / (len(values) + 1)
     centres_px = np.array(centres_px) - (before + np.outer(frame_times, after - before))
-    from_rest = np.array(values, dtype=float).reshape(len(values), -1) - np.atleast_1d(at_rest)
+    from_rest = np.asarray(offsets_dac, dtype=float).reshape(len(values), -1)
     plane = np.column_stack([np.ones(len(values)), from_rest])
     kept = ~np.isnan(centres_px).any(axis=1)
     if kept.sum() <= plane.shape[1]:
@@ -501,8 +502,7 @@ def find_perturbation(monitor, perturbing, settle_s):
     largest_dac = min(MAX_PERTURBATION_DAC, at_rest.min() - APPROACH_DAC, 65535 - at_rest.max())
     size_dac = 1
     while True:
-        values = at_rest + size_dac * grid
-        slopes = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
+        slopes = measure_beam_shift_per_unit(monitor, perturbing, size_dac * grid, settle_s)
         if np.isnan(slopes).any():
             if size_dac == 1:
                 raise RuntimeError(f"1 unit of {perturbing} takes the beam off the SightX")
@@ -515,7 +515,8 @@ def find_perturbation(monitor, perturbing, settle_s):
 
 def align(
     monitor, control, *, perturbing, settle_s, calibration=None, centre_with=None,
-    approach_dac=0, largest_value=65535, name=None,
+    approach_dac=0, largest_value=65535, name=None, clear_change=CLEAR_CHANGE_PX,
+    good_enough=GOOD_ENOUGH_PX,
 ):
     """Set a control, such as TiltBal, where perturbing a second one, such as CLA2, leaves the
     beam centre in place. Measure how far the perturbation's edge puts the beam from rest (px).
@@ -524,15 +525,18 @@ def align(
         perturbation_dac = find_perturbation(monitor, perturbing, settle_s)
     else:
         perturbation_dac = np.array(calibration["perturbation_dac"])
-    values = np.array(read_value(monitor, perturbing), dtype=int) + perturbation_dac
     edge_dac = np.abs(perturbation_dac).max()
+
+    def measure_edge_shift_px():
+        slopes = measure_beam_shift_per_unit(monitor, perturbing, perturbation_dac, settle_s)
+        return edge_dac * slopes
+
     _, calibration = align_setting(
-        monitor, control,
-        lambda: edge_dac * measure_beam_shift_per_unit(monitor, perturbing, values, settle_s),
+        monitor, control, measure_edge_shift_px,
         first_dac=FIRST_STEP_DAC,
         largest_dac=(largest_value + 1) // LARGEST_STEP_FRACTION,
-        clear_change=CLEAR_CHANGE_PX,
-        good_enough=GOOD_ENOUGH_PX,
+        clear_change=clear_change,
+        good_enough=good_enough,
         settle_s=settle_s,
         centring=centre_with,
         approach_dac=approach_dac,

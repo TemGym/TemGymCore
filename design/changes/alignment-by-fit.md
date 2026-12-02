@@ -35,7 +35,7 @@ bothers to. Out of scope: the corrector beam tilt, the objective stigmator, imag
 | Condenser aperture | Apt3 (x, y) | CL3 through the crossover | slope of the beam centre | zero |
 | Condenser stigmator | CLs (x, y) | CL3 below and above the crossover | spot ellipticity, both sides | zero |
 | Tilt balance | TiltBal (x, y) | CLA2 on a 3 x 3 grid | beam shift per CLA2 unit, as px at the grid's edge | zero |
-| Shift balance | ShiftBal (x, y) | CLA1 wobble at OLf ± 16000 (MAG X50k) | difference of the beam centre, part in proportion | zero |
+| Shift balance | ShiftBal (x, y) | CLA1 on a 3 x 3 grid (DIFF 80 cm, assuming DIFF FOCUS is right) | spot shift per CLA1 unit, as px at the grid's edge | zero |
 | HT centre | CLA2 (x, y) | HT wobbler | shift of the specimen's features | zero |
 | Diff focus | DIFF FOCUS knob (steps) | CLA1 wobble (DIFF 80 cm), after the shift balance | spot centre, part in proportion | zero |
 

@@ -97,7 +97,8 @@ with no model. Then the recording and the fit give a predictor of the microscope
    of the setting and a fit give the setting where the response is zero, and a finer grid follows
    until what is left lies within 3 px (`GOOD_ENOUGH_PX`). The scales and the fitted matrix
    go to `scripts/output/alignment_calibration.json`; with it, later runs take one to three
-   measurements instead of a grid. `tilt_balance.py` and `centre_aperture.py` call `align`, which
+   measurements instead of a grid. `tilt_balance.py`, `shift_balance.py` and
+   `centre_aperture.py` call `align`, which
    builds the measurement and calls `align_setting`. It perturbs a second setting (CLA2, or CL3
    through the crossover) on a grid and fits how far the beam shifts per unit of it. Then
    `align_setting` sets the first setting where that shift is zero. Their calibration also keeps
@@ -113,9 +114,9 @@ with no model. Then the recording and the fit give a predictor of the microscope
    - `condenser_stigmator.py`: CLs where the spot below the crossover is round (E28).
    - `tilt_balance.py`: TiltBal where perturbing CLA2 leaves the beam in place, with `align`
      (E10, E29).
-   - `shift_balance.py`: ShiftBal where a CLA1 wobble moves the beam the same at OLf 16000 above
-     and below its value, at X50k. A pure shift does not depend on the focus, a tilt does. The
-     guide works in DIFF, where DIFF FOCUS moves the spot too and the two cannot be told apart.
+   - `shift_balance.py`: ShiftBal where perturbing CLA1 leaves the transmitted spot in place
+     in DIFF at 80 cm, with `align`. It assumes that IL1 images the diffraction plane perfectly.
+     A wrong DIFF FOCUS shifts the spot too, so `diff_focus.py` follows it.
    - `diff_focus.py`: the DIFF FOCUS knob where a CLA1 wobble leaves the transmitted beam in place
      in DIFF at 80 cm, the guide's own test. It runs after `shift_balance.py`, so only DIFF FOCUS
      is left to move the spot. jemwrap turns the knob as the console does (`eos.diff_focus_steps`,
@@ -217,9 +218,9 @@ What may differ at the real NEOARM:
 - The change of spot size changes CL1 and SPOT ALIGN with the gun. On the simulated NEOARM it moves
   the beam about 76 px at X25k even with the right gun. GUN SHIFT then ends about 400 units from the
   right value, where spot size 5 to 1 moves the beam under 1 px (E27 asks for 10).
-- `shift_balance.py` sees a tilt only through the defocus, about 100 times more weakly than the
-  guide's test in DIFF. On the simulated NEOARM it ends within 50 units of the right ShiftBal, which
-  moves IL1's answer in `diff_focus.py` by a few units.
+- `shift_balance.py` assumes that DIFF FOCUS is right. The simulated NEOARM starts with it wrong,
+  and ShiftBal then ends about 6500 units from the right value. With DIFF FOCUS right it ends
+  within 800 units. `diff_focus.py` and `shift_balance.py` therefore run again in the next pass.
 - The objective stigmator's error also stretches the converged spot. `condenser_stigmator.py`
   then makes up for it with CLs. Run it after the objective stigmator has been set.
 
