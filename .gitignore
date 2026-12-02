@@ -53,5 +53,6 @@ archive/
 
 # Frames that the scripts in examples/microscope_inversion save
 examples/microscope_inversion/output/
+examples/microscope_inversion/scripts/output/
 # Real data of the earlier NEOARM sessions, kept on this disk only (examples/microscope_inversion/data)
 examples/microscope_inversion/data/

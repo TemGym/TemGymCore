@@ -328,8 +328,8 @@ def search_for_beam(monitor, setting, role, deflector, px_per_dac):
 
     ``px_per_dac`` is an estimate of how far one DAC unit of ``deflector`` moves the beam. The first
     frame has ``role``, and the frames of the spiral have the role "search". The deflector stays
-    where the function found the beam. The function returns the beam as find_beam does. The result
-    is a whole beam, or a beam too large to measure, which no search would help. If no frame has a
+    where the function found the beam. The function returns the beam as find_beam does. The beam
+    is whole, or too large to measure, and no further search would help. If no frame has a
     beam, it sets the deflector back and stops the script.
     """
     state = read_state(monitor)
@@ -385,11 +385,11 @@ def trial_kick(monitor, state, setting, deflector, kick):
 def measure_response(monitor, state, setting, deflector):
     """Return how far the beam moves, in px per DAC unit, for a change of ``deflector``.
 
-    The result is a 2 x 2 matrix. Its first column is how far the beam moves on the SightX (x, y)
-    for a change along x. Its second column is the same for a change along y. Trial kicks give it.
-    The x trial is the first that moves the beam SMALLEST_TRIAL_PX. The y trial starts at the
-    same size. Where it loses the beam both ways, y is the stronger direction, and the next smaller
-    trial follows.
+    The return value is a 2 x 2 matrix. Its first column is how far the beam moves on the SightX
+    (x, y) for a change along x. Its second column is the same for a change along y. Trial kicks
+    give it. The x trial is the first that moves the beam SMALLEST_TRIAL_PX. The y trial starts at
+    the same size. Where it loses the beam both ways, y is the stronger direction, and the next
+    smaller trial follows.
     """
     start_px = np.array(record_frame(monitor, state, setting, "trial", deflector)[:2])
     if not np.all(np.isfinite(start_px)):

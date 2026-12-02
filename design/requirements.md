@@ -91,6 +91,56 @@ See `stakeholders.md`.
   the predictor model too, I am not sure." Then: "we would need to run the predictor samples
   first, then run the align recipe? I think that is so - so two run side by side then." So S8
   sits beside S6: the recording for the predictor comes first, then the recipe aligns.
+- S9 **Alignment by fit** (interview of 2026-12-01).
+  - `[answered]` The problem. `tilt_balance.py` and `centre_aperture.py` did not work on the real
+    NEOARM (the principal, 2026-12-01). Their step sizes were chosen on the simulated NEOARM, and
+    they steered one setting at a time as an operator does. The scale of one TiltBal unit and of
+    one Apt3 unit is not known.
+  - `[answered]` The idea. Each alignment has a setting to adjust (TiltBal, Apt3, GUN TILT, ...), a
+    test change that shows the error (a wobbler, CL3 through the crossover, the spot size), and a
+    measurement on the SightX. The script sets the test change at a 3 x 3 grid of the setting,
+    fits a small matrix, and solves for the setting where the response is zero (or smallest).
+    The scales come from doubling a first small step. `tilt_balance.py` and `shift_balance.py`
+    work this way since 2026-12-01.
+  - `[answered]` The principal (2026-12-01): "I want this for all of the alignments. It needs to be
+    short, jemwrap, understandable, easy to follow ... combine them all together to iterate
+    through the microscope to do all of the alignments in a way that no human would bother to
+    do, or in a precise way ... and a routine to also do spot align. There are things in the
+    microscope that nobody bothers to do because it's too complicated."
+  - `[answered]` Scope "for now": gun tilt, gun shift, condenser aperture, spot alignment,
+    condenser stigmator, tilt balance, shift balance, CLA2 with the HT wobbler, diff focus. The
+    corrector beam tilt is out (the corrector stays off). The objective stigmator and image focus
+    wait (they need a specimen and stage Z).
+  - `[answered]` Spot alignment: SPOT ALIGN is set so that the beam stays in place on the SightX
+    when the spot size changes.
+  - `[answered]` The combined routine runs the steps in the guide's order, then repeats the whole
+    chain until no setting changes by more than its measured noise.
+  - `[answered]` Precise, "for now": each step ends where what is left lies within 3 times the
+    noise of the beam's centre on the SightX.
+  - `[answered]` Time: "It should take only a couple of minutes." The number is in 2.6.
+  - `[answered]` Words: the guide's and the JEOL console's names (TILT BALANCE, SPOT ALIGN, Apt3).
+  - `[answered]` Time: one pass of the whole chain takes at most 5 minutes on a calibrated
+    microscope. Where precision and time conflict, precision wins, and the routine prints how long
+    each step took.
+  - `[answered]` Calibrate once, then one-shot. The first run measures each step's scales and its
+    matrix and saves them; it may take 20 to 30 minutes. Later runs measure only the response at
+    the setting now, solve with the saved matrix and check with one frame pair. They measure the
+    matrix again only when that check misses.
+  - `[answered]` A step that cannot reach its end point stops the chain. The chain keeps what the
+    earlier steps set, sets that step's settings back and prints why.
+  - `[answered]` The chain may run unattended at the NEOARM (the principal, 2026-12-01).
+  - `[answered]` The SightX frame time and the settle times are not tracked as unknowns ("don't
+    worry about it").
+  - `[answered]` No setting on jemwrap's settable list is off-limits for the chain. The list is
+    the limit in code (pyjem skill, rule 5); the chain adds nothing to it.
+  - `[answered]` The calibration (each step's scales, its matrix and the date) lives in a JSON
+    file per microscope in the ignored `data/` folder. A run prints which file it used.
+  - `[answered]` Users for now: the principal at the NEOARM. Colleagues come later and must manage
+    with the README alone.
+  - `[answered]` The code: one set of shared functions in `microscope_functions.py` (the grid, the
+    fit, the one-shot solve); each step stays its own short script with its own notebook; a new
+    `align_all.py` chains them.
+  - Examples: E37 to E41.
 
 ### 2.2 Demand uncertainties
 

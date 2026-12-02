@@ -12,6 +12,7 @@ import base64
 import contextlib
 import dataclasses
 import io
+import json
 import time
 from pathlib import Path
 from typing import Callable
@@ -29,9 +30,10 @@ import microscope_functions
 import ray_views
 from jemwrap import MicroscopeMonitor, PyJEMAdapter
 from jemwrap.control import read_value, set_value
-from microscope_functions import APERTURE_CL3_STEP_DAC, X, Y, set_lens_from_below
+from microscope_functions import X, Y, set_lens_from_below
 from simulated_neoarm import (
     ALIGNED,
+    CROSS_GRATING,
     DRAWING,
     GOLD_FILM,
     GUN_RIGHT,
@@ -43,7 +45,7 @@ from simulated_neoarm import (
     install_simulated_neoarm,
     whole_column,
 )
-from temgym_core.components import Plane
+from temgym_core.components import Plane, Rotator, Scanner
 from temgym_core.ray import Ray
 from temgym_core.plotting import legacy_beam_plot_params, plot_model, trace_ray_paths
 from temgym_core.run import run_to_end
@@ -97,6 +99,11 @@ class Alignment:
     With ``centres_beam`` False the console never centres the beam, and ``centring`` only moves it.
     With ``log_screen`` True the screen shows the logarithm of the counts, so faint rings show.
     With ``rays_beside`` True the ray view sits to the right of the values, beside the controls.
+    ``buttons()`` gives the alignment's own buttons, each a label and an action. With ``stem`` True
+    the microscope is in STEM mode, so the console sets no function mode and no selector.
+    ``screen_mark()`` gives a place (row, column) of the frame that the screen marks with a cross.
+    ``after_automate()`` runs after the script that Automate starts. ``scripts`` maps a button's
+    label to a further script, which the button runs as Automate runs its own.
     """
 
     mode: int
@@ -113,6 +120,11 @@ class Alignment:
     centres_beam: bool = True
     log_screen: bool = False
     rays_beside: bool = False
+    buttons: Callable = None
+    stem: bool = False
+    screen_mark: Callable = None
+    after_automate: Callable = None
+    scripts: dict = dataclasses.field(default_factory=dict)
 
 
 def wobble_frames(monitor, wobbler, kick):
@@ -149,6 +161,11 @@ def anode_frames(monitor):
     sides = [jemwrap.control.take_frame(monitor), jemwrap.control.take_frame(monitor)]
     set_value(monitor, "gun.a2_wobbler", False)
     return [sides[0]] * (CYCLE_FRAMES // 2) + [sides[1]] * (CYCLE_FRAMES // 2)
+
+
+# The aperture console expands the beam this far each side of the crossover. With the 100 um hole
+# at X50k the expanded beam then fits the SightX on the simulated NEOARM. The value is a choice.
+CROSSOVER_SPREAD_DAC = 1000
 
 
 def cl3_frames(monitor, below_dac, above_dac):
@@ -254,8 +271,8 @@ def gun(scope, monitor, state):
 
 
 def condenser_aperture(scope, monitor, state):
-    """Return the aperture centring: CL3 through its crossover at X50k, with the 10 um hole."""
-    # The operator has aligned the gun. Its beam then passes the 10 um hole.
+    """Return the aperture centring: CL3 through its crossover at X50k, with the 100 um hole."""
+    # The operator has aligned the gun, as before the aperture in alignment.ipynb.
     scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
     # The aperture's centre is on the axis here (simulated_neoarm.condenser_aperture).
     right = tuple(
@@ -263,18 +280,18 @@ def condenser_aperture(scope, monitor, state):
         for offset in HIDDEN["condenser_aperture_offset_m"]
     )
     tests = [Test(
-        name=f"CL3 {APERTURE_CL3_STEP_DAC} below and above its value",
+        name=f"CL3 {CROSSOVER_SPREAD_DAC} below and above its value",
         setting="CONDENSER APERTURE",
-        frames=lambda: cl3_frames(monitor, APERTURE_CL3_STEP_DAC, APERTURE_CL3_STEP_DAC),
+        frames=lambda: cl3_frames(monitor, CROSSOVER_SPREAD_DAC, CROSSOVER_SPREAD_DAC),
         picture=lambda show, scales: ray_views.aperture_picture(
-            scope, APERTURE_CL3_STEP_DAC, right, show, scales),
+            scope, CROSSOVER_SPREAD_DAC, right, show, scales),
     )]
     return Alignment(
         mode=0, selector=14, settings={"CONDENSER APERTURE": "apertures.position"},
-        right={"apertures.position": right}, misalign_dac=30, step_dac=(2, 20), centring="CLA1",
-        centring_dac=20, tests=tests,
+        right={"apertures.position": right}, misalign_dac=150, step_dac=(10, 50),
+        centring="CLA1", centring_dac=20, tests=tests,
         notes=lambda: ["The right aperture is on the column's axis. The",
-                       "test ends about 30 units away, on CL3's axis."],
+                       "script ends about 40 units away, on CL3's axis."],
     )
 
 
@@ -314,13 +331,8 @@ def tilt_at_specimen(scope):
 
     A slope here is in metres per L, so the angle is the slope over L (m).
     """
-    column, source_z, source_mean, _ = whole_column(
-        dict(scope.physical_setting().console), scope.beam_voltage_v())
-    above = [part for part in column if float(part.z) < SPECIMEN_Z] + [Plane(z=SPECIMEN_Z)]
-    x, y, dx, dy = source_mean
-    out = run_to_end(Ray(x=x, y=y, dx=dx, dy=dy, z=source_z, pathlength=0.0,
-                         voltage=scope.beam_voltage_v()), above)
-    return np.array([float(out.dx), float(out.dy)]) / DRAWING["Screen"]
+    ray = central_ray_at(scope, SPECIMEN_Z)
+    return np.array([float(ray.dx[0]), float(ray.dy[0])]) / DRAWING["Screen"]
 
 
 # cla2_tilt_per_dac sets CLA2 this far each way. The tilt is in proportion to CLA2, so any step
@@ -329,20 +341,41 @@ def tilt_at_specimen(scope):
 TRUTH_STEP_DAC = 1000
 
 
-def cla2_tilt_per_dac(scope):
-    """Return the simulated column's tilt (x, y) at the specimen, in rad per unit of CLA2 (x, y)."""
-    rest = np.array(scope.deflectors["CLA2"])
+def change_per_dac(scope, deflector, measure):
+    """Return how much ``measure(scope)`` (x, y) changes per unit of ``deflector`` (x, y).
+
+    For example, ``change_per_dac(scope, "CLA2", tilt_at_specimen)`` is the tilt in rad per unit.
+    """
+    rest = np.array(scope.deflectors[deflector])
     columns = []
     try:
         for direction in (X, Y):
-            scope.deflectors["CLA2"] = list(rest + TRUTH_STEP_DAC * direction)
-            plus = tilt_at_specimen(scope)
-            scope.deflectors["CLA2"] = list(rest - TRUTH_STEP_DAC * direction)
-            minus = tilt_at_specimen(scope)
+            scope.deflectors[deflector] = list(rest + TRUTH_STEP_DAC * direction)
+            plus = measure(scope)
+            scope.deflectors[deflector] = list(rest - TRUTH_STEP_DAC * direction)
+            minus = measure(scope)
             columns.append((plus - minus) / (2 * TRUTH_STEP_DAC))
     finally:
-        scope.deflectors["CLA2"] = list(rest)
+        scope.deflectors[deflector] = list(rest)
     return np.array(columns).T
+
+
+def cla2_tilt_per_dac(scope):
+    """Return the simulated column's tilt (x, y) at the specimen, in rad per unit of CLA2 (x, y)."""
+    return change_per_dac(scope, "CLA2", tilt_at_specimen)
+
+
+def beam_on_sightx(scope):
+    """Return the place (x, y) of the simulated beam's central ray on the SightX, in m."""
+    ray = central_ray_at(scope)
+    return np.array([float(ray.x[0]), float(ray.y[0])])
+
+
+def pla_per_cla2(scope):
+    """Return the simulated column's PLA units (x, y) that hold the beam still per CLA2 unit."""
+    pla = change_per_dac(scope, "PLA", beam_on_sightx)
+    cla2 = change_per_dac(scope, "CLA2", beam_on_sightx)
+    return -np.linalg.inv(pla) @ cla2
 
 
 # The beam drawn in the CLA2 calibration's view: this many rays across the hole along x.
@@ -473,6 +506,399 @@ def cla2_calibration(scope, monitor, state):
     )
 
 
+def column_and_middle_ray(scope, deflectors):
+    """Return the simulated column with ``deflectors`` ({"CLA2": (x, y)}, say) and its middle ray.
+
+    The simulated NEOARM keeps its own deflector values.
+    """
+    rest = {name: list(scope.deflectors[name]) for name in deflectors}
+    scope.deflectors.update({name: list(value) for name, value in deflectors.items()})
+    try:
+        column, source_z, source_mean, _ = whole_column(
+            dict(scope.physical_setting(stem=True).console), scope.beam_voltage_v())
+    finally:
+        scope.deflectors.update(rest)
+    x, y, dx, dy = source_mean
+    middle = Ray(x=jnp.array([x]), y=jnp.array([y]), dx=jnp.array([dx]), dy=jnp.array([dy]),
+                 z=jnp.full(1, source_z), pathlength=jnp.zeros(1),
+                 voltage=jnp.full(1, scope.beam_voltage_v()))
+    return column, middle
+
+
+# The CLA2 to PLA picture spans this far each side of the axis below the specimen (m), at every
+# press. It is 24 SightX pixels of 0.25 mm. The middle of the simulated SightX lies 1.8 mm off the
+# axis, so a tilt of about 15 px stays in view. The value is a choice.
+PLA_VIEW_HALF_WIDTH_M = 6e-3
+# The same about the specimen (m). A tilt of 10 mrad over CLOSE_VIEW_L (2 mm) is 20 um. The value
+# is a choice.
+SPECIMEN_VIEW_HALF_WIDTH_M = 25e-6
+
+
+def central_ray_at(scope, plane_z=None):
+    """Return the simulated beam's central ray at the plane ``plane_z`` (L), or at the column's end.
+
+    The deflectors and lenses are as they are now.
+    """
+    column, middle = column_and_middle_ray(scope, {})
+    if plane_z is not None:
+        column = [part for part in column if float(part.z) < plane_z] + [Plane(z=plane_z)]
+    return run_to_end(middle, column)
+
+
+def pla_centring_picture(scope):
+    """Return a PNG of the beam's central ray now, about the specimen and down to the SightX.
+
+    A cross marks the middle of the SightX. A centred beam ends on it.
+    """
+    column, middle = column_and_middle_ray(scope, {})
+    # The last parts of the column take the ray into the SightX's own frame. The drawing leaves
+    # them out, so that the ray ends at its place on the screen, and the cross marks the middle.
+    drawn = [part for part in column if not isinstance(part, (Scanner, Rotator))]
+    on_sightx = run_to_end(middle, column)
+    from_middle_px = np.hypot(float(on_sightx.x[0]), float(on_sightx.y[0])) / SIGHTX_PIXEL_M
+    above = [part for part in column if float(part.z) < SPECIMEN_Z] + [Plane(z=SPECIMEN_Z)]
+    at_specimen = run_to_end(middle, above)
+    # A slope is in m per L, so the slope over L (m) is the angle in rad.
+    tilt_rad = np.hypot(float(at_specimen.dx[0]), float(at_specimen.dy[0])) / DRAWING["Screen"]
+    tilt_mrad = tilt_rad * 1e3
+    figure = Figure(figsize=(7, 7), dpi=80)
+    FigureCanvasAgg(figure)
+    above_panels, below_panels = figure.subfigures(2, 1, height_ratios=(1, 2))
+    panels = [above_panels.subplots(1, 2), below_panels.subplots(1, 2)]
+    above_panels.subplots_adjust(left=0.2, right=0.97, top=0.86, bottom=0.2, wspace=0.12)
+    below_panels.subplots_adjust(left=0.2, right=0.97, top=0.92, bottom=0.1, wspace=0.12)
+    # IL3, PLA and PL1 lie too close for three labels. PLA lies midway between IL3 and PL1.
+    pla_z = 0.5 * (TRUTH["projector"]["IL3"]["z"] + TRUTH["projector"]["PL1"]["z"])
+    places = {"specimen": SPECIMEN_Z,
+              **{name: TRUTH["projector"][name]["z"] for name in ("IL1", "IL2")},
+              "IL3, PLA, PL1": pla_z, "SightX": 1.0}
+    # About the specimen the lens outlines would cross the ray. There they are drawn ten times
+    # wider than the view, so that they fall outside it.
+    rows = (
+        (panels[0], SPECIMEN_VIEW_HALF_WIDTH_M, 10.0, 1e6, "um",
+         (SPECIMEN_Z + CLOSE_VIEW_L, SPECIMEN_Z - CLOSE_VIEW_L), {"specimen": SPECIMEN_Z}),
+        (panels[1], PLA_VIEW_HALF_WIDTH_M, 1 / 1.3, 1e3, "mm", (1.02, SPECIMEN_Z - 0.02), places),
+    )
+    for row, half_width, lens_width, scale, unit, z_limits, ticks in rows:
+        for panel, coordinate in zip(row, ("x", "y")):
+            plot_model(drawn, rays=middle, ax=panel, ray_coordinate=coordinate,
+                       component_labels=[""] * len(drawn),
+                       plot_params=legacy_beam_plot_params(
+                           ray_color="black", ray_alpha=1.0, ray_lw=2.0, label_fontsize=9,
+                           fixed_xmax=lens_width * half_width))
+            panel.set_xlim(-half_width, half_width)
+            panel.set_ylim(*z_limits)
+            panel.set_yticks(list(ticks.values()), list(ticks) if coordinate == "x" else [])
+            panel.xaxis.set_major_formatter(lambda x, _, scale=scale: f"{x * scale:g}")
+            panel.set_xlabel(f"across the axis, {coordinate} ({unit})", fontsize=9)
+    # The SightX's middle (m, from the column's axis) is where the simulated NEOARM puts it.
+    for panel, centre_m in zip(panels[1], HIDDEN["sightx_centre_m"]):
+        panel.plot(centre_m, 1.0, "+", color="tab:orange", markersize=16, mew=3, zorder=1000,
+                   clip_on=False)
+    above_panels.suptitle(f"{2 * CLOSE_VIEW_L * DRAWING['Screen'] * 1e3:.0f} mm about the "
+                          f"specimen: the beam's tilt is {tilt_mrad:.2f} mrad", x=0.585, fontsize=9)
+    below_panels.suptitle(f"to the SightX: the beam lands {from_middle_px:.1f} px from the middle "
+                          "(+)", x=0.585, fontsize=9)
+    png = io.BytesIO()
+    figure.savefig(png, format="png")
+    return png.getvalue()
+
+
+# The CLA2 to PLA console centres the beam with PLA trial kicks of this size, as the script does.
+PLA_TRIAL_DAC = 1000
+# calibrate_cla2_to_pla.py saves each calibration in a folder of its own here.
+CLA2_TO_PLA_RESULTS = Path(__file__).resolve().parents[1] / "scripts/output/calibrate_cla2_to_pla"
+
+
+def cla2_to_pla(scope, monitor, state):
+    """Return the CLA2 to PLA calibration: the direct beam in vacuum at 80 cm, centred with PLA.
+
+    Its button sets PLA from the newest calibration that Automate saved, for CLA2 as it is now.
+    """
+    # The operator has aligned the gun, done the condenser stigmator, and taken the specimen out of
+    # the beam. TiltBal keeps the console's value, as in the CLA2 to CLA1 console, because the
+    # matrix holds for one TiltBal only.
+    scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
+    scope.deflectors["CLs"] = list(
+        np.array(ALIGNED["CLs"]) + np.array(HIDDEN["stigmator_error_dac"]["CLs"]))
+    scope.deflectors["TiltBal"] = list(ALIGNED["TiltBal"])
+    scope.specimen = None
+    set_value(monitor, "eos.function_mode", 4)
+    set_value(monitor, "eos.current_mag_selector_id", 10)
+    # The operator's parallel beam, and the diffraction focus that makes the direct beam a spot.
+    set_lens_from_below(monitor, "CL3", scope.table_dac("CL3") + PARALLEL_CL3_DAC, 0.0)
+    set_lens_from_below(monitor, "IL1", scope.table_dac("IL1") + DIFF_FOCUS_IL1_DAC, 0.0)
+    with contextlib.redirect_stdout(io.StringIO()):
+        microscope_functions.centre_beam(monitor, "PLA", PLA_TRIAL_DAC, 0.0)
+    # The true matrix does not depend on CLA2's or PLA's value, so the console computes it once.
+    truth = pla_per_cla2(scope)
+    state["calibration"] = "no calibration used yet"
+
+    def centre_with_calibration():
+        """Set PLA from the newest calibration: centred PLA + matrix @ (CLA2 change)."""
+        found = sorted(CLA2_TO_PLA_RESULTS.glob("*/cla2_to_pla.json"))
+        if not found:
+            state["calibration"] = "no calibration yet: press Automate"
+            return
+        result = json.loads(found[-1].read_text())
+        cla2 = np.array([int(v) for v in read_value(monitor, "deflectors.CLA2")])
+        pla = np.array(result["centred_pla"]) + np.array(result["pla_per_cla2"]) @ (
+            cla2 - np.array(result["cla2"]))
+        set_value(monitor, "deflectors.PLA", tuple(int(round(v)) for v in pla))
+        state["calibration"] = f"PLA from the calibration of {found[-1].parent.name}"
+
+    def frames():
+        state["frame"] = jemwrap.control.take_frame(monitor)
+        return [state["frame"]]
+
+    def picture(show, scales):
+        return pla_centring_picture(scope), None
+
+    tests = [Test(name="the SightX", setting="BEAM TILT (CLA2)", frames=frames, picture=picture)]
+
+    def notes():
+        x, y, _ = microscope_functions.find_beam(state["frame"].astype(float))
+        return [f"the beam is {np.hypot(x, y):.1f} px from the middle", state["calibration"]]
+
+    def answer():
+        return ["PLA units per CLA2 unit", *(f"  {row[0]:+.4f} {row[1]:+.4f}" for row in truth)]
+
+    return Alignment(
+        mode=4, selector=10, settings={"BEAM TILT (CLA2)": "deflectors.CLA2"}, right={},
+        misalign_dac=0, step_dac=(100, 1000), centring="PLA", centring_dac=1000, tests=tests,
+        notes=notes, answer=answer, centres_beam=False, rays_beside=True,
+        buttons=lambda: [("centre the beam with the calibration", centre_with_calibration)],
+    )
+
+
+def place_at_specimen(scope):
+    """Return the place (x, y) of the simulated beam's central ray at the specimen, in m."""
+    ray = central_ray_at(scope, SPECIMEN_Z)
+    return np.array([float(ray.x[0]), float(ray.y[0])])
+
+
+def cla1_per_cla2(scope):
+    """Return the simulated column's CLA1 units (x, y) that hold the probe still per CLA2 unit."""
+    cla1 = change_per_dac(scope, "CLA1", place_at_specimen)
+    cla2 = change_per_dac(scope, "CLA2", place_at_specimen)
+    return -np.linalg.inv(cla1) @ cla2
+
+
+# The top view of the probe spans this far each way on the specimen (m): 150 nm, about 38 ADF1
+# pixels. A CLA2 change of 3000 units shifts the simulated probe about 100 nm. A choice.
+PROBE_VIEW_HALF_WIDTH_M = 150e-9
+# ADF1's pixel on the specimen (m): its 2 um field over 512 pixels.
+ADF1_PIXEL_M = 2e-6 / 512
+# The view of the SightX spans this many pixels each way from its middle. The probe's pattern is a
+# spot of a few pixels, which a view of the whole SightX hides. A choice.
+PATTERN_VIEW_HALF_WIDTH_PX = 40
+
+
+def probe_picture(scope, start, pattern):
+    """Return a PNG of the probe's place on the specimen, from above, and of the SightX frame.
+
+    ``start`` holds the deflectors at the start. ``pattern`` is the SightX frame of the probe's
+    diffraction pattern. A circle marks the middle of the SightX.
+    """
+    now_m = place_at_specimen(scope)
+    rest = {name: list(scope.deflectors[name]) for name in start}
+    scope.deflectors.update({name: list(value) for name, value in start.items()})
+    try:
+        start_m = place_at_specimen(scope)
+    finally:
+        scope.deflectors.update(rest)
+    off_nm = (now_m - start_m) * 1e9
+    figure = Figure(figsize=(9, 4.5), dpi=80)
+    FigureCanvasAgg(figure)
+    ax, on_sightx = figure.subplots(1, 2)
+    ax.plot(0, 0, "+", color="tab:orange", markersize=22, mew=3, label="at the start")
+    ax.plot(*off_nm, "o", color="black", markersize=9, label="now")
+    half_nm = PROBE_VIEW_HALF_WIDTH_M * 1e9
+    ax.set(xlim=(-half_nm, half_nm), ylim=(half_nm, -half_nm), aspect="equal",
+           xlabel="x on the specimen (nm)", ylabel="y on the specimen (nm)")
+    ax.grid(alpha=0.3)
+    # Below the plot, so that the probe's dot never lies under the legend.
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncols=2, fontsize=8)
+    distance_nm = np.hypot(*off_nm)
+    ax.set_title(f"the probe is {distance_nm:.1f} nm ({distance_nm * 1e-9 / ADF1_PIXEL_M:.1f} px) "
+                 "from its start", fontsize=9)
+    half = PATTERN_VIEW_HALF_WIDTH_PX
+    row, column = pattern.shape[0] // 2, pattern.shape[1] // 2
+    near_middle = pattern[row - half:row + half, column - half:column + half]
+    on_sightx.imshow(near_middle, cmap="gray", extent=(-half, half, half, -half))
+    on_sightx.plot(0, 0, "o", color="tab:orange", markersize=20, mfc="none", mew=2)
+    on_sightx.set(xlabel="x from the middle (SightX px)", ylabel="y from the middle (SightX px)")
+    on_sightx.set_title("the diffraction pattern near the middle of the SightX", fontsize=9)
+    figure.subplots_adjust(left=0.1, right=0.98, top=0.9, bottom=0.24, wspace=0.3)
+    png = io.BytesIO()
+    figure.savefig(png, format="png")
+    return png.getvalue()
+
+
+# The blur (rms, px) that finds a hole's middle in the reference image. A hole is about 70 px wide
+# on the simulated ADF1 frame, so 15 px smooths out the noise and keeps the hole. A choice.
+HOLE_BLUR_PX = 15
+
+# calibrate_cla2_to_cla1.py saves each calibration in a folder of its own here.
+CLA2_TO_CLA1_RESULTS = (
+    Path(__file__).resolve().parents[1] / "scripts/output/calibrate_cla2_to_cla1")
+# Perturb puts TiltBal up to this far each way from its right value (DAC units). The console's
+# TiltBal is (600, -400) away. A choice, checked against the script's MAX_SHIFT_PX.
+PERTURB_TILTBAL_DAC = 800
+
+
+def cla2_to_cla1(scope, monitor, state):
+    """Return the CLA2 to CLA1 calibration: ADF1 images of the cross grating in STEM mode.
+
+    The buttons hold the image with the newest matrix, or re-centre it with CLA1 from its shift.
+    Perturb changes TiltBal, and so the matrix that Automate must find.
+    """
+    # The operator has aligned the gun and the condenser stigmator, put the cross grating in and
+    # chosen the 10 um aperture (hole 4). TiltBal keeps the console's value. Spot size 5 and CL3
+    # focus the probe on the specimen, as in calibrate_cla2_to_cla1.py. Then STEM mode.
+    scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
+    scope.deflectors["CLs"] = list(
+        np.array(ALIGNED["CLs"]) + np.array(HIDDEN["stigmator_error_dac"]["CLs"]))
+    scope.deflectors["TiltBal"] = list(ALIGNED["TiltBal"])
+    scope.specimen = CROSS_GRATING
+    scope.apertures[1]["size"] = 4
+    scope.tem_stem = 0
+    set_value(monitor, "eos.spot_size", 4)
+    set_lens_from_below(monitor, "CL3", scope.table_dac("CL3") - 900, 0.0)
+    # DIFF at 80 cm and the diffraction focus, as in the CLA2 to PLA console. In STEM mode the
+    # SightX then shows the probe's diffraction pattern.
+    set_value(monitor, "eos.function_mode", 4)
+    set_value(monitor, "eos.current_mag_selector_id", 10)
+    set_lens_from_below(monitor, "IL1", scope.table_dac("IL1") + DIFF_FOCUS_IL1_DAC, 0.0)
+    scope.tem_stem = 1
+    # The operator centres the diffraction pattern on the SightX with PLA.
+    microscope_functions.centre_beam(monitor, "PLA", PLA_TRIAL_DAC, 0.0)
+    # The true matrix does not depend on CLA1's or CLA2's value, so the console computes it once
+    # for each TiltBal.
+    state["truth"] = cla1_per_cla2(scope)
+
+    def take_reference():
+        """Take the reference frame, and keep CLA1 and CLA2 now and the place of the screen's mark.
+
+        The mark is the middle of a hole: the darkest point near the frame's middle, once the
+        frame is blurred over HOLE_BLUR_PX. A held image keeps that hole under the cross.
+        """
+        state["start"] = {name: list(scope.deflectors[name]) for name in ("CLA1", "CLA2", "PLA")}
+        state["reference"] = state["frame"] = jemwrap.control.take_adf1_frame(monitor)
+        reference = state["reference"].astype(float)
+        rows, columns = reference.shape
+        ky, kx = np.fft.fftfreq(rows)[:, None], np.fft.fftfreq(columns)[None, :]
+        blur = np.exp(-2 * (np.pi * HOLE_BLUR_PX) ** 2 * (kx**2 + ky**2))
+        smooth = np.real(np.fft.ifft2(np.fft.fft2(reference) * blur))
+        near_middle = smooth[rows // 4:3 * rows // 4, columns // 4:3 * columns // 4]
+        hole = np.unravel_index(np.argmin(near_middle), near_middle.shape)
+        state["mark"] = (hole[0] + rows // 4, hole[1] + columns // 4)
+
+    take_reference()
+    state["calibration"] = "no calibration used yet"
+
+    def frames():
+        state["frame"] = jemwrap.control.take_adf1_frame(monitor)
+        state["pattern"] = jemwrap.control.take_frame(monitor)
+        return [state["frame"]]
+
+    def newest_calibration():
+        """Return the newest saved calibration, with its folder's name, or None."""
+        found = sorted(CLA2_TO_CLA1_RESULTS.glob("*/cla2_to_cla1.json"))
+        if not found:
+            return None
+        return json.loads(found[-1].read_text()) | {"folder": found[-1].parent.name}
+
+    def shift_from_reference(result):
+        """Return the image's shift from the reference (x, y), in px.
+
+        The calibration ``result``, if given, predicts the shift from CLA1's and CLA2's changes.
+        The cross-correlation measures the rest, which stays under half the grating's period.
+        """
+        predicted = np.zeros(2)
+        if result is not None:
+            for name in ("CLA1", "CLA2"):
+                change = np.array(scope.deflectors[name]) - np.array(state["start"][name])
+                predicted += np.array(result[f"{name.lower()}_px_per_dac"]) @ change
+        reference = microscope_functions.shifted(state["reference"].astype(float), predicted)
+        return predicted + microscope_functions.image_shift(reference, state["frame"].astype(float))
+
+    def hold_with_the_matrix():
+        """Set CLA1 = CLA1 of the calibration + matrix @ (CLA2 now - CLA2 of the calibration)."""
+        result = newest_calibration()
+        if result is None:
+            state["calibration"] = "no calibration yet: press Automate"
+            return
+        cla2 = np.array([int(v) for v in read_value(monitor, "deflectors.CLA2")])
+        cla1 = np.array(result["cla1"]) + np.array(result["cla1_per_cla2"]) @ (
+            cla2 - np.array(result["cla2"]))
+        set_value(monitor, "deflectors.CLA1", tuple(int(round(v)) for v in cla1))
+        set_pla_from_the_matrix(result)
+        state["calibration"] = f"CLA1 and PLA from the matrices of {result['folder']}"
+
+    def set_pla_from_the_matrix(result):
+        """Set PLA = PLA of the calibration + PLA matrix @ (CLA2 now - CLA2 of the calibration)."""
+        cla2 = np.array([int(v) for v in read_value(monitor, "deflectors.CLA2")])
+        pla = np.array(result["pla"]) + np.array(result["pla_per_cla2"]) @ (
+            cla2 - np.array(result["cla2"]))
+        set_value(monitor, "deflectors.PLA", tuple(int(round(v)) for v in pla))
+
+    def recentre_with_cla1():
+        """Measure the image's shift from the reference and remove it with CLA1, in one step."""
+        result = newest_calibration()
+        if result is None:
+            state["calibration"] = "no calibration yet: press Automate"
+            return
+        change = -np.linalg.solve(np.array(result["cla1_px_per_dac"]), shift_from_reference(result))
+        cla1 = np.array([int(v) for v in read_value(monitor, "deflectors.CLA1")]) + change
+        set_value(monitor, "deflectors.CLA1", tuple(int(round(v)) for v in cla1))
+        set_pla_from_the_matrix(result)
+        state["calibration"] = f"CLA1 from the shift, PLA from the matrix of {result['folder']}"
+
+    def perturb():
+        """Put TiltBal off its right value by an amount you cannot see, and take a new reference.
+
+        The pivot point of the tilt changes, so the true matrix changes. The saved matrix then
+        fails to hold the image, until Automate measures again.
+        """
+        right = np.array(ALIGNED["TiltBal"]) + np.array(HIDDEN["pivot_error_dac"]["TiltBal"])
+        off = np.random.default_rng().integers(-PERTURB_TILTBAL_DAC, PERTURB_TILTBAL_DAC + 1, 2)
+        set_value(monitor, "deflectors.TiltBal", tuple(int(v) for v in right + off))
+        state["truth"] = cla1_per_cla2(scope)
+        take_reference()
+        state["calibration"] = "TiltBal perturbed: the saved matrix is old, press Automate"
+
+    tests = [Test(name="ADF1", setting="BEAM TILT (CLA2)", frames=frames,
+                  picture=lambda show, scales: (
+                      probe_picture(scope, state["start"], state["pattern"]), None))]
+
+    def notes():
+        shift = shift_from_reference(newest_calibration())
+        x, y, _ = microscope_functions.find_beam(state["pattern"].astype(float))
+        return [f"the image is {np.hypot(*shift):.1f} px from the reference",
+                f"the pattern is {np.hypot(x, y):.1f} px from the middle of the SightX",
+                state["calibration"]]
+
+    def answer():
+        return ["CLA1 units per CLA2 unit",
+                *(f"  {row[0]:+.4f} {row[1]:+.4f}" for row in state["truth"])]
+
+    return Alignment(
+        mode=0, selector=0, settings={"BEAM TILT (CLA2)": "deflectors.CLA2"}, right={},
+        # centring_dac is not used: this console does not centre the beam.
+        misalign_dac=0, step_dac=(100, 1000), centring="CLA1", centring_dac=0, tests=tests,
+        notes=notes, answer=answer, centres_beam=False, rays_beside=True, stem=True,
+        screen_mark=lambda: state["mark"],
+        # The script's reference is the state at its start, so the console takes a new one after it.
+        after_automate=take_reference,
+        buttons=lambda: [("hold with the matrix", hold_with_the_matrix),
+                         ("re-centre with CLA1", recentre_with_cla1), ("Perturb", perturb)],
+        # Both calibrations hold the beam while CLA2 tilts it around a circle.
+        scripts={"tilt in a circle": Path(__file__).resolve().parents[1]
+                 / "scripts/tilt_in_a_circle.py"},
+    )
+
+
 ALIGNMENTS = {
     "tilt balance": tilt_balance,
     "shift balance": shift_balance,
@@ -480,11 +906,34 @@ ALIGNMENTS = {
     "condenser aperture": condenser_aperture,
     "condenser stigmator": condenser_stigmator,
     "cla2 calibration": cla2_calibration,
+    "cla2 to pla": cla2_to_pla,
+    "cla2 to cla1": cla2_to_cla1,
 }
 
 
-def looping_picture(frames):
-    """Return a GIF that loops through ``frames``, each over the fading trail before it."""
+# The cross on the screen: its half length and its width in frame pixels, in orange. Choices.
+MARK_HALF_PX = 10
+MARK_WIDTH_PX = 2
+MARK_COLOUR = (255, 140, 0)
+
+
+def marked(grey, mark):
+    """Return the 8-bit frame ``grey`` as a colour image, with a cross at ``mark`` (row, column)."""
+    picture = np.repeat(grey[..., None], 3, axis=-1)
+    if mark is not None:
+        row, column = (int(round(v)) for v in mark)
+        half, width = MARK_HALF_PX, MARK_WIDTH_PX // 2
+        top, left = max(row - half, 0), max(column - half, 0)
+        picture[max(row - width, 0):row + width + 1, left:column + half + 1] = MARK_COLOUR
+        picture[top:row + half + 1, max(column - width, 0):column + width + 1] = MARK_COLOUR
+    return Image.fromarray(picture)
+
+
+def looping_picture(frames, mark=None):
+    """Return a GIF that loops through ``frames``, each over the fading trail before it.
+
+    ``mark`` (row, column), if given, is a place of the frame that each picture marks with a cross.
+    """
     frames = [np.asarray(frame, float) for frame in frames]
     # The trail runs round the cycle twice, so that the first frame has the trail of the last.
     picture, shown = frames[-1], []
@@ -495,7 +944,7 @@ def looping_picture(frames):
     brightest = max(frame.max() for frame in shown)
     darkest = min(frame.min() for frame in shown)
     pictures = [
-        Image.fromarray(np.uint8(255 * (frame - darkest) / max(brightest - darkest, 1.0)))
+        marked(np.uint8(255 * (frame - darkest) / max(brightest - darkest, 1.0)), mark)
         for frame in shown
     ]
     gif = io.BytesIO()
@@ -519,6 +968,9 @@ def open_console(script, name, condenser_hole=1):
         rate_hz=1000.0,
     )
     state = dict(test=0, show_answer=False, scales={})
+    # Every console starts in TEM mode, as after the STEM console in the same kernel. jemwrap cannot
+    # switch between TEM and STEM, so the console sets the simulated NEOARM itself, as the operator.
+    scope.tem_stem = 0
     alignment = ALIGNMENTS[name](scope, monitor, state)
     rng = np.random.default_rng()
     printed = ipywidgets.Output()
@@ -556,15 +1008,19 @@ def open_console(script, name, condenser_hole=1):
 
     def values_lines():
         """Return the lines of values beside the SightX."""
-        shown = int(read_value(monitor, "eos.mag"))
-        setting = f"X{shown // 1000}k" if alignment.mode == 0 else f"{shown} cm"
-        lines = [f"SightX at {setting}", f"test: {test().name}", ""]
+        if alignment.stem:
+            lines = ["ADF1 in STEM mode", f"test: {test().name}", ""]
+        else:
+            shown = int(read_value(monitor, "eos.mag"))
+            setting = f"X{shown // 1000}k" if alignment.mode == 0 else f"{shown} cm"
+            lines = [f"SightX at {setting}", f"test: {test().name}", ""]
         for label, setting in alignment.settings.items():
             lines.append(f"{label:20s} {tuple(int(v) for v in read(setting))}")
         centring = f"deflectors.{alignment.centring}"
         lines += [
             f"{alignment.centring:20s} {tuple(int(v) for v in read(centring))}",
-            f"{'selector':20s} {int(read_value(monitor, 'eos.current_mag_selector_id'))}",
+            *([] if alignment.stem else
+              [f"{'selector':20s} {int(read_value(monitor, 'eos.current_mag_selector_id'))}"]),
             f"{'spot size':20s} {int(read_value(monitor, 'eos.spot_size')) + 1}",
             f"{'CL3':20s} {int(read_value(monitor, 'lens.CL3'))}",
         ]
@@ -583,8 +1039,9 @@ def open_console(script, name, condenser_hole=1):
         return "\n".join(lines)
 
     # The operator's preparation: the guide's magnification or camera length, beam centred.
-    set_value(monitor, "eos.function_mode", alignment.mode)
-    set_value(monitor, "eos.current_mag_selector_id", alignment.selector)
+    if not alignment.stem:
+        set_value(monitor, "eos.function_mode", alignment.mode)
+        set_value(monitor, "eos.current_mag_selector_id", alignment.selector)
     centre_beam_again()
     # Plain HTML pictures, which every browser animates. An ipywidgets.Image may show only the
     # GIF's first frame.
@@ -607,7 +1064,8 @@ def open_console(script, name, condenser_hole=1):
             frames = test().frames()
         if alignment.log_screen:
             frames = [np.log1p(np.asarray(frame, float)) for frame in frames]
-        encoded = base64.b64encode(looping_picture(frames)).decode()
+        mark = alignment.screen_mark() if alignment.screen_mark else None
+        encoded = base64.b64encode(looping_picture(frames, mark)).decode()
         screen.value = f'<img src="data:image/gif;base64,{encoded}" width="479">'
         values.value = f"<pre>{values_lines()}</pre>"
         show_rays()
@@ -632,46 +1090,66 @@ def open_console(script, name, condenser_hole=1):
             set_value(monitor, setting, tuple(int(v) for v in np.array(right) + off))
         centre_beam_again()
 
-    def show_still(frame, lines):
-        """Show one SightX frame on the screen, with the script's last ``lines`` beside it."""
+    def show_still(frame, lines, with_mark=True):
+        """Show one frame on the screen, with the script's last ``lines`` beside it.
+
+        ``with_mark`` False leaves out the alignment's mark, which belongs to its own frames.
+        """
         if alignment.log_screen:
             frame = np.log1p(frame)
         scaled = np.uint8(255 * (frame - frame.min()) / max(float(frame.max() - frame.min()), 1.0))
         png = io.BytesIO()
-        Image.fromarray(scaled).save(png, format="PNG")
+        mark = alignment.screen_mark() if alignment.screen_mark and with_mark else None
+        marked(scaled, mark).save(png, format="PNG")
         encoded = base64.b64encode(png.getvalue()).decode()
         screen.value = f'<img src="data:image/png;base64,{encoded}" width="479">'
         values.value = "<pre>" + "\n".join(line[:70] for line in lines[-AUTOMATE_LINES:]) + "</pre>"
 
-    def automate():
-        """Run the alignment script from here and show each frame it takes, with its last lines."""
+    def automate(script_to_run=script):
+        """Run ``script_to_run``, the alignment script at first, and show its frames and lines."""
         take_frame = jemwrap.control.take_frame
+        take_adf1_frame = jemwrap.control.take_adf1_frame
         lines = io.StringIO()
+        # In STEM mode the screen shows ADF1, so the alignment's mark is left off SightX frames.
+        sightx_has_mark = not alignment.stem
 
-        def take_frame_and_show(script_monitor):
-            frame = take_frame(script_monitor)
-            show_still(frame.astype(float), lines.getvalue().splitlines())
-            show_rays()
-            time.sleep(AUTOMATE_PAUSE_S)
-            return frame
+        def showing(take, with_mark=True):
+            """Return ``take``, which also shows each frame it takes, with the script's lines."""
 
-        # The script's own import of take_frame, and that of microscope_functions, find this one
-        # while the script runs. It adds no call to the microscope.
-        jemwrap.control.take_frame = microscope_functions.take_frame = take_frame_and_show
+            def take_and_show(script_monitor):
+                frame = take(script_monitor)
+                show_still(frame.astype(float), lines.getvalue().splitlines(), with_mark)
+                show_rays()
+                time.sleep(AUTOMATE_PAUSE_S)
+                return frame
+
+            return take_and_show
+
+        # The script's own imports of take_frame and take_adf1_frame, and that of
+        # microscope_functions, find these while the script runs. They add no microscope call.
+        jemwrap.control.take_frame = microscope_functions.take_frame = showing(
+            take_frame, sightx_has_mark)
+        jemwrap.control.take_adf1_frame = showing(take_adf1_frame)
         # At the microscope a script starts with CL3 under the console's control. The tests hold
         # CL3 under free lens control, so the console lets go of it first. The spot table then
         # sets CL3 again, and the gun script can read the table's values.
         scope.flc_switch["CL3"] = 0
         try:
-            namespace = {"__file__": str(script), "__name__": "__main__"}
+            namespace = {"__file__": str(script_to_run), "__name__": "__main__"}
             with contextlib.redirect_stdout(lines):
-                exec(compile(Path(script).read_text(), str(script), "exec"), namespace)
+                exec(compile(Path(script_to_run).read_text(), str(script_to_run), "exec"),
+                     namespace)
         finally:
             jemwrap.control.take_frame = microscope_functions.take_frame = take_frame
+            jemwrap.control.take_adf1_frame = take_adf1_frame
+            if alignment.after_automate:
+                alignment.after_automate()
             with printed:
                 printed.clear_output()
                 for line in lines.getvalue().splitlines():
-                    if " now " in line or " under " in line or "still" in line or " tilts " in line:
+                    words = (" now ", " under ", "still", " tilts ", "the matrix", "stays within",
+                             "hold the beam")
+                    if any(word in line for word in words):
                         print(line)
 
     def scale_wobble(factor):
@@ -717,9 +1195,9 @@ def open_console(script, name, condenser_hole=1):
             change_setting(setting, direction, sign * size)
         elif key.lower() == "t":
             choose_test(state["test"] + 1)
-        elif key in ("+", "="):
+        elif key in ("+", "=") and not alignment.stem:
             change_selector(1)
-        elif key == "-":
+        elif key == "-" and not alignment.stem:
             change_selector(-1)
         else:
             return
@@ -736,14 +1214,21 @@ def open_console(script, name, condenser_hole=1):
         rows += [(f"{label} x", steps(setting, "x", X)), (f"{label} y", steps(setting, "y", Y))]
     if alignment.centres_beam:
         rows.append(("", [button("centre the beam", centre_beam_again)]))
-    rows.append(("test", [button(each.name, lambda index=index: choose_test(index))
-                          for index, each in enumerate(alignment.tests)]))
+    if alignment.buttons:
+        rows.append(("", [button(label, action) for label, action in alignment.buttons()]))
+    if alignment.scripts:
+        rows.append(("", [button(label, lambda path=path: automate(path))
+                          for label, path in alignment.scripts.items()]))
+    if len(alignment.tests) > 1:
+        rows.append(("test", [button(each.name, lambda index=index: choose_test(index))
+                              for index, each in enumerate(alignment.tests)]))
     if "amplitude" in state:
         rows.append(("wobble", [button("wobble smaller", lambda: scale_wobble(0.5)),
                                 button("wobble larger", lambda: scale_wobble(2.0))]))
     setting_word = "magnification" if alignment.mode == 0 else "camera length"
-    rows.append((setting_word, [button(f"{setting_word} -", lambda: change_selector(-1)),
-                                button(f"{setting_word} +", lambda: change_selector(1))]))
+    if not alignment.stem:
+        rows.append((setting_word, [button(f"{setting_word} -", lambda: change_selector(-1)),
+                                    button(f"{setting_word} +", lambda: change_selector(1))]))
     misalign_buttons = [button("Misalign", misalign)] if alignment.right else []
     rows.append(("", [*misalign_buttons, button("Automate", automate),
                       button("show the answer", toggle_answer)]))
@@ -758,6 +1243,6 @@ def open_console(script, name, condenser_hole=1):
         box = ipywidgets.VBox([ipywidgets.HBox([screen, values, rays]), controls])
     else:
         box = ipywidgets.VBox([ipywidgets.HBox([screen, values]), controls, rays])
-    # The box keeps the key handler, so that Python does not delete it.
+    # The box holds the key handler, so that Python keeps it.
     box.key_events = keys
     return box

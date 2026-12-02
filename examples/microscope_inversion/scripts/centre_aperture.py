@@ -1,19 +1,17 @@
-"""Centre the condenser aperture, as the JEOL alignment guide does.
+"""Centre the condenser aperture at X50k, as the JEOL alignment guide asks.
 
 Goal of the guide: passing through the crossover does not shift the beam. An aperture off the
-axis lets through a beam that leans. CL3 below its crossover then puts it on one side, and above
-on the other. At X50k, with CLA1 keeping the beam centred:
+axis lets through a beam that leans, so the beam travels across the SightX as CL3 rises through
+the crossover. The script measures that travel by raising CL3 in steps through the crossover. It
+sets the aperture (Apt3) at 3 x 3 positions, fits the travel, and sets Apt3 where it is zero.
+The guide moves the aperture by hand instead. The size of one Apt3 unit is not known, so the
+first trial step is 1 unit and doubles until the travel changes. Every Apt3 value is reached from
+APPROACH_DAC below in x and y, so the drive's backlash acts the same each time.
 
-1. If the hole misses the beam, as after a new gun alignment, the aperture looks for it. It then
-   steps to where the beam is brightest.
-2. CL3 goes APERTURE_CL3_STEP_DAC below and above its value. The aperture moves until the beam's
-   centre is the same at both, after a trial move along x and one along y.
+Select the 100 um condenser aperture on the console and bring the beam onto the SightX at X50k
+first. jemwrap moves the aperture selected. At the end every value goes back except the aperture
+position, after an error that too.
 
-Select the aperture on the console before the script starts: jemwrap does not change the
-selection. The test needs a hole that limits the beam, on the simulated NEOARM the 10 um hole. The
-simulated gun starts misaligned. Rehearse after gun_alignment.py, as alignment.ipynb does.
-
-At the end every changed value goes back except the aperture position, after an error that too.
 Rehearsal on the simulated NEOARM, from scripts/: JAX_PLATFORMS=cpu python centre_aperture.py
 """
 
@@ -21,13 +19,12 @@ import time
 
 import numpy as np
 
-SIMULATED = True  # False at the microscope
+SIMULATED = True
 
 if SIMULATED:
     from simulated_neoarm import install_simulated_neoarm
 
-    # The operator chooses the 10 um hole, the one that limits the simulated beam.
-    install_simulated_neoarm(condenser_hole=4)
+    install_simulated_neoarm()
 from PyJEM import TEM3, detector, sightx  # noqa: E402
 
 from jemwrap import MicroscopeMonitor, PyJEMAdapter  # noqa: E402
@@ -40,77 +37,69 @@ from jemwrap.control import (  # noqa: E402
 )
 from microscope_functions import (  # noqa: E402
     CENTRING_TRIAL_DAC,
-    X,
-    Y,
-    find_aperture_centre,
+    align_setting,
+    find_calibration_file,
     centre_beam,
     check_binning,
     cl3_from_below,
     enter_mode,
+    find_beam,
     leave_mode,
-    move_through_crossover,
-    search_for_beam,
+    load_calibration,
+    save_calibration,
     set_lens_from_below,
 )
 
 adapter = PyJEMAdapter(
     connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx
 )
-# jemwrap waits at least 0.1 s between two calls to the real NEOARM. The value is a choice. The
-# simulated NEOARM needs no wait, so a rehearsal waits 1 ms.
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
 
-# The console's magnification selector 14 is X50k, as the guide asks.
-MAG, SELECTOR = 0, 14
-# When the hole misses the beam, as after a new gun alignment, the aperture looks for it on rings
-# of positions APERTURE_SEARCH_DAC apart. Then it steps that far to where the beam is brightest.
-# 30 units are 3 um on the simulated NEOARM, less than the 10 um hole. The values are choices.
-APERTURE_SEARCH_DAC, APERTURE_SEARCH_RINGS = 30, 6
-# The brightest position is found within this many steps. The value is a choice.
-MAX_BRIGHTNESS_STEPS = 10
-# The aperture counts as centred when the beam moves less than this through the crossover. The
-# value is a choice, a tenth of LARGEST_MOVE_PX.
-GOOD_ENOUGH_PX = 1.0
-# The largest move through the crossover, after the script, that counts as aligned. The value is
-# a choice.
-LARGEST_MOVE_PX = 10
-# The script waits after each change, longer after a change of the selector. It waits longest
-# after a change between MAG and DIFF, because then every lens changes. The waits are choices.
-SETTLE_S = 0.2
-SETTLE_SELECTOR_S = 1.0
-SETTLE_MODE_S = 2.0
-# The simulated NEOARM has no time to settle, so a rehearsal does not wait.
-if SIMULATED:
-    SETTLE_S = SETTLE_SELECTOR_S = SETTLE_MODE_S = 0.0
+MAG = 0
+X50K_SELECTOR = 14
+
+SWEEP_HALF_WIDTH_DAC = 3000
+SWEEP_STEP_DAC = 250
+LARGEST_BEAM_RMS_PX = 85
+
+FIRST_STEP_DAC = 1
+LARGEST_STEP_DAC = 1024
+APPROACH_DAC = 50
+LARGEST_APT3 = 4095
+CLEAR_CHANGE_PX = 20
+
+SETTLE_S = 0.0 if SIMULATED else 0.2
+SETTLE_SELECTOR_S = 0.0 if SIMULATED else 1.0
+SETTLE_MODE_S = 0.0 if SIMULATED else 2.0
 
 
+def sweep_through_crossover(middle_cl3_dac):
+    """Raise CL3 in steps from SWEEP_HALF_WIDTH_DAC below middle_cl3_dac to as far above.
 
-def beam_counts():
-    """Return the counts of the beam on the SightX above the background."""
-    frame = take_frame(monitor).astype(float)
-    return float((frame - np.median(frame)).sum())
-
-
-def move_aperture_to_brightest():
-    """Step the aperture along x and y, APERTURE_SEARCH_DAC at a time, while the beam brightens."""
-    for _ in range(MAX_BRIGHTNESS_STEPS):
-        position = np.array(read_value(monitor, "apertures.position"), dtype=int)
-        counts = {tuple(position): beam_counts()}
-        for step in (X, -X, Y, -Y):
-            trial = tuple(int(v) for v in position + APERTURE_SEARCH_DAC * step)
-            set_value(monitor, "apertures.position", trial)
-            time.sleep(SETTLE_S)
-            counts[trial] = beam_counts()
-        brightest = max(counts, key=counts.get)
-        print(f"aperture -> {brightest} (brightest)")
-        set_value(monitor, "apertures.position", brightest)
+    Return the CL3 of the smallest beam and how far the beam travels on the SightX over the
+    sweep (px, x and y). NaN when the beam fits fewer than 3 frames.
+    """
+    cl3_values = np.arange(
+        middle_cl3_dac - SWEEP_HALF_WIDTH_DAC, middle_cl3_dac + SWEEP_HALF_WIDTH_DAC + 1,
+        SWEEP_STEP_DAC,
+    )
+    set_lens_from_below(monitor, "CL3", int(cl3_values[0]), SETTLE_S)
+    kept_cl3, centres, rms_px = [], [], []
+    for cl3_dac in cl3_values:
+        print(f"CL3 -> {cl3_dac}")
+        set_value(monitor, "lens.CL3", int(cl3_dac))
         time.sleep(SETTLE_S)
-        if brightest == tuple(position):
-            return
+        x, y, rms = find_beam(take_frame(monitor))[:3]
+        if not np.isnan(x) and rms <= LARGEST_BEAM_RMS_PX:
+            kept_cl3.append(cl3_dac)
+            centres.append((x, y))
+            rms_px.append(rms)
+    if len(kept_cl3) < 3:
+        return middle_cl3_dac, np.full(2, np.nan)
+    slope = np.polyfit(kept_cl3, np.array(centres), 1)[0]
+    return int(kept_cl3[int(np.argmin(rms_px))]), slope * 2 * SWEEP_HALF_WIDTH_DAC
 
 
-# VALUES_TO_RESET holds every value that this script changes. reset_to_start sets them back at the
-# end. The script does not read or set back any other value.
 VALUES_TO_RESET = (
     "eos.function_mode",
     "eos.current_mag_selector_id",
@@ -120,31 +109,36 @@ VALUES_TO_RESET = (
 )
 check_binning(monitor)
 values_at_start = read_values(monitor, VALUES_TO_RESET)
-# CL3's lens value at the start. The script brings CL3 back to it from below.
 cl3 = int(read_value(monitor, "lens.CL3"))
+calibrations = find_calibration_file(SIMULATED)
 mode_values = None
+
 try:
     print("function mode -> MAG")
     mode_values = enter_mode(monitor, MAG, SETTLE_MODE_S)
-    print(f"selector -> {SELECTOR}")
-    set_value(monitor, "eos.current_mag_selector_id", SELECTOR)
+    print(f"selector -> {X50K_SELECTOR}")
+    set_value(monitor, "eos.current_mag_selector_id", X50K_SELECTOR)
     time.sleep(SETTLE_SELECTOR_S)
-    # CL3 comes to its value from below, as every later change of CL3 does.
-    set_lens_from_below(monitor, "CL3", int(read_value(monitor, "lens.CL3")), SETTLE_S)
-    search_for_beam(
-        monitor, "apertures.position", APERTURE_SEARCH_DAC, APERTURE_SEARCH_RINGS, SETTLE_S
-    )
-    move_aperture_to_brightest()
-    centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
-    print(f"aperture selected: {read_value(monitor, 'apertures.selected')}")
-    left = find_aperture_centre(monitor, SETTLE_S, GOOD_ENOUGH_PX)
-    print(f"the beam moves {np.round(left, 1)} px through the crossover")
+    aperture = read_value(monitor, "apertures.selected")
+    print(f"aperture selected: {aperture}")
 
-    move = np.hypot(*move_through_crossover(monitor, SETTLE_S))
-    verdict = "under" if move < LARGEST_MOVE_PX else "not under"
-    print(f"at X50k the beam moves {move:.1f} px through the crossover, {verdict} "
-          f"{LARGEST_MOVE_PX} px")
-    print(f"aperture now {tuple(int(v) for v in read_value(monitor, 'apertures.position'))}")
+    crossover_cl3_dac, _ = sweep_through_crossover(cl3)
+    set_lens_from_below(monitor, "CL3", crossover_cl3_dac, SETTLE_S)
+    centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
+
+    left_px, calibration = align_setting(
+        monitor, "apertures.position", lambda: sweep_through_crossover(crossover_cl3_dac)[1],
+        first_dac=FIRST_STEP_DAC,
+        largest_dac=LARGEST_STEP_DAC,
+        clear_change=CLEAR_CHANGE_PX,
+        approach_dac=APPROACH_DAC,
+        largest_value=LARGEST_APT3,
+        settle_s=SETTLE_S,
+        calibration=load_calibration(calibrations, f"Apt3, aperture {aperture}"),
+        name="Apt3",
+    )
+    save_calibration(calibrations, f"Apt3, aperture {aperture}", calibration)
+
 except BaseException:
     print("every value that the script changed -> its value at the start")
     try:
@@ -153,8 +147,8 @@ except BaseException:
     finally:
         reset_to_start(monitor, values_at_start)
     raise
+
 print("every value but the aperture position -> its value at the start")
-# reset_to_start runs even if a step before it fails. It brings CL3 back from below.
 try:
     cl3_from_below(monitor, cl3)
     leave_mode(monitor, MAG, mode_values)

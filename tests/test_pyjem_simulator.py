@@ -584,7 +584,8 @@ def test_the_calls_jemwrap_reads_have_pyjems_names_and_types():
 
 
 def test_selecting_a_spot_sets_the_spot_alignment_of_the_console_table():
-    """A spot row with ``SpotA`` sets that deflector on every change of spot; the other deflectors stay."""
+    """A spot row with ``SpotA`` sets that deflector on every change of spot, and the console keeps a changed
+    SpotA for its spot until a power-on; the other deflectors stay."""
     row = dict(mag=[40000, "X", "X40k"], IL1=41782, IL2=24862, IL3=35544, PL1=64000, OLc=45818, OLf=39269)
     tables = dict(rows=dict(MAG=[row], DIFF=[]),
                   spot_alpha=[dict(spot=s, alpha=1, CL1=26112 + 2560 * s, CL3=33000, CM=26624,
@@ -603,8 +604,12 @@ def test_selecting_a_spot_sets_the_spot_alignment_of_the_console_table():
     eos.SelectSpotSize(2)
     assert list(deflector.GetSpotA()) == [25064, 32692]
     assert list(deflector.GetCLA1()) == [1000, 2000]
-    scope.reset()                                            # power-on spot 2 takes its alignment too
+    eos.SelectSpotSize(1)                                    # the console kept spot 1's new alignment
+    assert list(deflector.GetSpotA()) == [30000, 30000]
+    scope.reset()                                            # power-on: the table's alignment again
     assert list(deflector.GetSpotA()) == [25064, 32692]
+    eos.SelectSpotSize(1)
+    assert list(deflector.GetSpotA()) == [24964, 32642]
 
 
 def test_the_ht_wobbler_switch_is_kept_and_refuses_other_values(scope):
@@ -684,3 +689,117 @@ def test_a_wave_frame_and_a_ray_frame_agree_in_flux_and_centre(scope):
         image /= image.sum()
     for index in (rows, columns):
         assert abs((rays * index).sum() - (waves * index).sum()) < 1.0
+
+
+def test_a_camera_frame_in_stem_mode_shows_the_pattern_of_the_diffraction_row():
+    """In STEM mode the projector lenses take the DIFF row of the selected camera length, as in TEM DIFF, so the
+    camera sees the same pattern in both."""
+    row = lambda value, unit, il1: dict(mag=[value, unit, str(value)], IL1=il1, IL2=30000, IL3=30000, PL1=64000,
+                                        OLc=45818, OLf=39269)
+    tables = dict(rows=dict(MAG=[row(40000, "X", 41782)], DIFF=[row(80, "mm", 20500), row(400, "mm", 20600)]),
+                  spot_alpha=[dict(spot=s, alpha=1, CL1=26112, CL3=30000, CM=58624) for s in (0, 1)])
+
+    def whole_column(console, voltage_v):
+        # IL1 shifts the beam along y: 1 pixel (440 um) per 100 DAC units, from the first DIFF row's value
+        shift = Scanner(z=0.0, scan_pos_x=0.0, scan_pos_y=4.4e-6 * (console["IL1"] - 20500))
+        return [shift, Plane(z=1.0)], 0.0, np.zeros(4), np.diag([1e-3 ** 2] * 2 + [1e-12] * 2)
+
+    from temgym_core.components import Scanner
+
+    scope = SimulatedMicroscope.from_console(tables, whole_column, alpha=1, camera=SMALL_CAMERA, spot=1,
+                                             ray_sample_power=12)
+    TEM3, _ = scope.pyjem()
+    lens, eos = TEM3.Lens3(), TEM3.EOS3()
+    eos.SelectFunctionMode(4)
+    eos.SetSelector(1)
+    in_tem = spot(scope.acquire())[0]
+    eos.SelectTemStem(1)
+    assert lens.GetIL1() == 20600
+    in_stem = spot(scope.acquire())[0]
+    assert abs(in_stem - in_tem) < 0.05
+    eos.SelectTemStem(0)
+    eos.SetSelector(0)
+    assert abs((spot(scope.acquire())[0] - in_tem).imag) > 0.5  # the other row's IL1: the beam is elsewhere
+
+
+def test_adf1_scans_the_probe_over_the_specimen_in_stem_mode():
+    """ADF1 sees the fraction of the probe that the specimen stops, at each scan point. A probe shifted by d
+    shifts the image by -d. A snapshot stops the live scan, and a frame needs STEM mode."""
+    from temgym_core.components import CrossGrating, Scanner
+
+    row = dict(mag=[40000, "X", "X40k"], IL1=41782, IL2=24862, IL3=35544, PL1=64000, OLc=45818, OLf=39269)
+    tables = dict(rows=dict(MAG=[row], DIFF=[]),
+                  spot_alpha=[dict(spot=s, alpha=1, CL1=26112, CL3=33000, CM=26624) for s in (0, 1)])
+    pitch = SimulatedMicroscope.ADF1_FIELD_M / SimulatedMicroscope.ADF1_SHAPE[1]
+
+    def whole_column(console, voltage_v):
+        # CLA1 shifts the probe along x by one ADF1 pixel per 100 DAC units. The probe is 1 nm rms, and its
+        # slopes are small enough that it stays so down to the specimen.
+        shift = Scanner(z=0.0, scan_pos_x=pitch * (console["CLA1"][0] - 32768) / 100, scan_pos_y=0.0)
+        return [shift, Plane(z=1.0)], 0.0, np.zeros(4), np.diag([1e-9 ** 2] * 4)
+
+    scope = SimulatedMicroscope.from_console(tables, whole_column, alpha=1, camera=SMALL_CAMERA, spot=1,
+                                             ray_sample_power=8)
+    scope.specimen = CrossGrating(z=0.5, period=400e-9, hole_fraction=0.5, bar_transmission=0.0,
+                                  edge_width=5e-9, rotation=0.0)
+    TEM3, detector = scope.pyjem()
+    adf1 = detector.Detector("ADF1")
+    with pytest.raises(UnmodelledStateError):
+        scope.adf1_expected_image()                          # TEM mode
+    TEM3.EOS3().SelectTemStem(1)
+    with pytest.raises(UnmodelledStateError):
+        scope.acquire()                                      # a camera frame in STEM mode needs a DIFF table
+    image = adf1.get_detectorsetting()["OutputImageInformation"]
+    assert (image["ImageSize"]["Height"], image["ImageSize"]["Width"], image["DataBits"]) == (512, 512, 16)
+    frame = np.frombuffer(adf1.snapshot_rawdata(), dtype="<u2").reshape(512, 512)
+    with pytest.raises(RuntimeError):
+        adf1.snapshot_rawdata()                              # the snapshot stopped the live scan
+    adf1.livestart()
+    adf1.snapshot_rawdata()
+    adf1.livestart()
+    tiff = adf1.snapshot("tif")                              # an uncompressed TIFF, the pixels last
+    assert tiff[:4] == b"II*\x00"
+    assert np.frombuffer(tiff[-512 * 512 * 2:], dtype="<u2").reshape(512, 512)[256, 256] < 30
+    adf1.livestart()
+    assert adf1.snapshot("tiff") is None                     # PyJEM accepts only "tif"
+    adf1.retract()
+    adf1.livestart()
+    assert not np.frombuffer(adf1.snapshot_rawdata(), dtype="<u2").any()    # a retracted ADF1 sees nothing
+    adf1.insert()
+    first = scope.adf1_expected_image()
+    # A hole is centred on the axis. The scan's middle is in a hole, and a point half a period off is on a bar.
+    middle, half_period = 256, round(200e-9 / pitch)
+    assert first[middle, middle] < 0.01 and first[middle, middle + half_period] > 0.99
+    assert frame[middle, middle + half_period] > 20 * max(frame[middle, middle], 1)
+    TEM3.Def3().SetCLA1(32768 + 1000, 32768)                 # the probe 10 pixels along +x
+    np.testing.assert_allclose(scope.adf1_expected_image()[:, 20:-20], np.roll(first, -10, axis=1)[:, 20:-20],
+                               atol=1e-9)
+    # A new grating of another period, perhaps at the id of the old one, gives its own image. The
+    # probe is still 10 pixels along +x, so a bar's middle lies 10 pixels to the left.
+    scope.specimen = CrossGrating(z=0.5, period=200e-9, hole_fraction=0.5, bar_transmission=0.0,
+                                  edge_width=5e-9, rotation=0.0)
+    assert scope.adf1_expected_image()[middle, middle + round(100e-9 / pitch) - 10] > 0.99
+    scope.specimen = None
+    assert not scope.adf1_expected_image().any()
+    scope.specimen = Plane(z=0.5)                            # stops no electrons
+    with pytest.raises(UnmodelledStateError):
+        scope.adf1_expected_image()
+
+
+def test_the_diff_focus_knob_moves_il1_in_diff_only_until_a_power_on(scope):
+    """EOS3.SetDiffFocus turns IL1 by DIFF_FOCUS_DAC_PER_STEP a step in DIFF, not in MAG."""
+    from temgym_core.pyjem_simulator.microscope import DIFF_FOCUS_DAC_PER_STEP
+
+    TEM3, _ = scope.pyjem()
+    eos, lens = TEM3.EOS3(), TEM3.Lens3()
+    eos.SelectFunctionMode(4)
+    il1 = lens.GetIL1()
+    eos.SetDiffFocus(30)
+    eos.SetDiffFocus(-5)
+    assert lens.GetIL1() == il1 + 25 * DIFF_FOCUS_DAC_PER_STEP
+    eos.SelectFunctionMode(0)
+    mag_il1 = lens.GetIL1()
+    scope.reset()
+    assert lens.GetIL1() == mag_il1
+    eos.SelectFunctionMode(4)
+    assert lens.GetIL1() == il1

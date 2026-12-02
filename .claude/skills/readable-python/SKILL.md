@@ -151,6 +151,12 @@ it belongs in a one-line comment beside the line that needs it, or nowhere when 
 - **Name who does what to what.** Each sentence names the setting that changes (TiltBal), the thing
   that moves (the beam), and where (on the SightX). No "one axis of a balance", no "it" whose
   thing the reader must guess, no "until tilting the beam does not move it".
+- **No labels for the steps of the code.** "The check", "the test", "the measurement", "the
+  preparation", "the new tilts" and "the result" are names that the writer gave to
+  parts of the code. The reader at the microscope does not know them. Say what happens instead:
+  which setting goes where, which frame is taken, and what the frame shows. Write "a frame with
+  CLA2 at +120, +90 units, then a frame with CLA1 also changed by the matrix", not "the check".
+  A label is fine only when the same comment or docstring defines it first.
 - **Say it as a person at the microscope would.** "How far the beam moves on the SightX", not
   "the beam's move". "The beam oscillates 2 px", not "the beam swings 2 px". A verb made into a
   noun hides what happens and where.

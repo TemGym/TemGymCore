@@ -1,29 +1,22 @@
-"""Set the condenser's shift pivot point with SHIFT BALANCE, as the JEOL alignment guide does.
+"""Set SHIFT BALANCE so that CLA1 shifts the beam on the specimen without a tilt.
 
-Goal of the guide: the beam shifts on the specimen without a tilt. In DIFF the SightX shows the
-beam's angle, so a pure shift does not move the spot. The guide says "Increase Camera Length and
-repeat". So at each camera length from 30 cm to 150 cm, one at a time, the script does this:
+In MAG the SightX shows the specimen plane. A pure shift moves the beam there by the same amount at
+any objective focus. A tilt that comes with the shift moves it by the defocus times the tilt, so
+the other way below focus than above. The script sets CLA1 ± a wobble with OLf OLF_OFFSET_DAC
+above and below its value, and takes the difference: the tilt alone. It sets ShiftBal at 3 x 3
+values, fits that difference, and sets ShiftBal where it is zero.
+The guide does the shift balance in DIFF instead. There IL1 (DIFF FOCUS) moves the spot under a
+shift wobble too, so the two cannot be told apart. diff_focus.py runs after this script.
 
-1. PLA (diffraction shift) centres the spot.
-2. CLA1 goes 70 units to each side along x, with a frame at each side. This is the Shift X
-   wobbler, step by step. ShiftBal x changes until the spot is at the same place in both frames.
-3. The same along y. Then x and y again, until the x wobble is still after y (at most 3 rounds).
-
-At 150 cm a last wobble checks the result and prints whether the spot moves less than 10 px.
-ShiftBal stays either way. Run it after tilt_balance.py, as the guide does.
-
-The script changes the function mode, the selector, CLA1, PLA and ShiftBal. At the end every value
-goes back except ShiftBal. After an error or Ctrl-C, ShiftBal goes back too. It leaves CL3, DIFF
-FOCUS (IL1) and ANGLE BALANCE as they are, which jemwrap does not let a script set.
+The script goes up to X50k one magnification at a time, with CLA1 keeping the beam in the middle
+of the SightX. At the end every value goes back except ShiftBal, after an error ShiftBal too.
 
 Rehearsal on the simulated NEOARM, from scripts/: JAX_PLATFORMS=cpu python shift_balance.py
 """
 
 import time
 
-import numpy as np
-
-SIMULATED = True  # False at the microscope
+SIMULATED = True
 
 if SIMULATED:
     from simulated_neoarm import install_simulated_neoarm
@@ -34,112 +27,118 @@ from PyJEM import TEM3, detector, sightx  # noqa: E402
 from jemwrap import MicroscopeMonitor, PyJEMAdapter  # noqa: E402
 from jemwrap.control import read_value, read_values, reset_to_start, set_value  # noqa: E402
 from microscope_functions import (  # noqa: E402
-    X,
-    Y,
+    CENTRING_TRIAL_DAC,
+    align_setting,
     centre_beam,
     check_binning,
     enter_mode,
+    find_calibration_file,
     find_lost_beam,
+    find_wobble_size,
     leave_mode,
-    find_pivot_point,
-    oscillation,
+    load_calibration,
+    measure_beam_offsets_under_wobble,
+    save_calibration,
+    set_lens_from_below,
+    split_by_wobble_power,
 )
 
 adapter = PyJEMAdapter(
     connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx
 )
-# jemwrap waits at least 0.1 s between two calls to the real NEOARM. The value is a choice. The
-# simulated NEOARM needs no wait, so a rehearsal waits 1 ms.
 monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10.0)
 
-DIFF = 4
-# The camera length selectors 6 (30 cm) to 13 (150 cm), short to long. The spot moves by the camera
-# length times the tilt that the wobble leaves, so each longer camera length shows a smaller tilt.
-DIFF_SELECTORS = range(6, 14)
-# CLA1 goes this many DAC units to each side. The value is a choice, tried on the simulated NEOARM.
-WOBBLE_DAC = 70
-# At each camera length ShiftBal stops changing once the spot moves less than this between the two
-# sides. The value is a choice, a third of the limit at 150 cm.
-GOOD_ENOUGH_PX = 3.0
-# A spot that is off the SightX after a step up in camera length is looked for on rings of PLA
-# values LOST_BEAM_STEP_DAC apart. 8000 units of PLA move the spot about 120 px on the simulated
-# NEOARM, a quarter of the SightX. The values are choices.
-LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS = 8000, 4
-# The largest number of rounds of x and y at one camera length. The value is a choice.
-MAX_ROUNDS = 3
-# PLA (diffraction shift) keeps the pattern in the middle without a change of the illumination.
-# PLA_TRIAL_DAC is its first trial kick. The value is a choice, tried on the simulated NEOARM.
-PLA_TRIAL_DAC = 1000
-# The script waits after each change before a frame, after a change of the selector, and after a
-# change between MAG and DIFF. The last wait is the longest, because then every lens changes. The
-# waits are choices.
-SETTLE_S = 0.2
-SETTLE_SELECTOR_S = 1.0
-SETTLE_MODE_S = 2.0
-# The simulated NEOARM has no time to settle, so a rehearsal does not wait.
-if SIMULATED:
-    SETTLE_S = SETTLE_SELECTOR_S = SETTLE_MODE_S = 0.0
+MAG = 0
+X50K_SELECTOR = 14
+OLF_OFFSET_DAC = 16000
 
-# The largest oscillation at the longest camera length that counts as aligned. The value is a
-# choice.
-LARGEST_OSCILLATION_PX = 10
+FIRST_WOBBLE_DAC = 10
+LARGEST_WOBBLE_DAC = 4000
+FIRST_BALANCE_STEP_DAC = 1
+LARGEST_BALANCE_STEP_DAC = 16384
+CLEAR_CHANGE_PX = 1
 
-# VALUES_TO_RESET holds every value that this script changes. reset_to_start sets them back at the
-# end. The script does not read or set back any other value.
+LOST_BEAM_STEP_DAC = 50
+LOST_BEAM_RINGS = 6
+
+SETTLE_S = 0.0 if SIMULATED else 0.2
+SETTLE_SELECTOR_S = 0.0 if SIMULATED else 1.0
+SETTLE_MODE_S = 0.0 if SIMULATED else 2.0
+
+
+def measure_tilt_under_shift():
+    """Return how far the CLA1 wobble puts the beam above focus, less below (px, 4 numbers).
+
+    Only the part in proportion to the wobble counts. OLf goes back to its value from below.
+    """
+    proportional_px = []
+    for olf_dac in (olf - OLF_OFFSET_DAC, olf + OLF_OFFSET_DAC):
+        set_lens_from_below(monitor, "OLf", olf_dac, SETTLE_S)
+        offsets_px = measure_beam_offsets_under_wobble(monitor, "CLA1", wobble_dac, SETTLE_S)
+        proportional_px.append(split_by_wobble_power(offsets_px)[0].ravel())
+    set_lens_from_below(monitor, "OLf", olf, SETTLE_S)
+    return proportional_px[1] - proportional_px[0]
+
+
 VALUES_TO_RESET = (
     "eos.function_mode",
     "eos.current_mag_selector_id",
     "deflectors.CLA1",
-    "deflectors.PLA",
     "deflectors.ShiftBal",
+    "lens.OLf",
 )
 check_binning(monitor)
 values_at_start = read_values(monitor, VALUES_TO_RESET)
 mode_values = None
+
 try:
-    print("function mode -> DIFF")
-    mode_values = enter_mode(monitor, DIFF, SETTLE_MODE_S)
-    for selector in DIFF_SELECTORS:
+    print("function mode -> MAG")
+    mode_values = enter_mode(monitor, MAG, SETTLE_MODE_S)
+
+    start_selector = int(read_value(monitor, "eos.current_mag_selector_id"))
+    for selector in range(min(start_selector + 1, X50K_SELECTOR), X50K_SELECTOR + 1):
         print(f"selector -> {selector}")
         set_value(monitor, "eos.current_mag_selector_id", selector)
         time.sleep(SETTLE_SELECTOR_S)
-        print(f"camera length selector {selector}: {read_value(monitor, 'eos.mag')} cm")
-        find_lost_beam(monitor, "PLA", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S, PLA_TRIAL_DAC)
-        centre_beam(monitor, "PLA", PLA_TRIAL_DAC, SETTLE_S)
-        # The guide iterates x and y: a change of ShiftBal y can move the x oscillation again. A
-        # round ends with a check of x, and the rounds end when that check is under GOOD_ENOUGH_PX.
-        for round_number in range(1, MAX_ROUNDS + 1):
-            for axis, direction in (("x", X), ("y", Y)):
-                left = find_pivot_point(
-                    monitor, "ShiftBal", direction, "CLA1", WOBBLE_DAC, "PLA", PLA_TRIAL_DAC,
-                    SETTLE_S, GOOD_ENOUGH_PX,
-                )
-                print(f"round {round_number}, shift {axis}: oscillation {np.round(left, 1)} px")
-            x_left = np.hypot(*oscillation(monitor, "CLA1", WOBBLE_DAC * X, SETTLE_S))
-            print(f"round {round_number}, shift x after y: oscillation {x_left:.1f} px")
-            if x_left < GOOD_ENOUGH_PX:
-                break
-
-    # At the longest camera length, the script wobbles once more with the new balance, to check it.
-    for axis, direction in (("x", X), ("y", Y)):
-        left = np.hypot(*oscillation(monitor, "CLA1", WOBBLE_DAC * direction, SETTLE_S))
-        verdict = "under" if left < LARGEST_OSCILLATION_PX else "not under"
-        print(
-            f"shift {axis} wobble at the longest camera length: the spot oscillates {left:.1f} px, "
-            f"{verdict} {LARGEST_OSCILLATION_PX} px"
+        find_lost_beam(
+            monitor, "CLA1", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S, CENTRING_TRIAL_DAC
         )
-    print(f"ShiftBal now {tuple(int(v) for v in read_value(monitor, 'deflectors.ShiftBal'))}")
+        centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
+    olf = int(read_value(monitor, "lens.OLf"))
+
+    calibration = load_calibration(find_calibration_file(SIMULATED), "ShiftBal")
+    if calibration is None:
+        set_lens_from_below(monitor, "OLf", olf + OLF_OFFSET_DAC, SETTLE_S)
+        wobble_dac = find_wobble_size(
+            monitor, "CLA1", FIRST_WOBBLE_DAC, LARGEST_WOBBLE_DAC, SETTLE_S
+        )
+        set_lens_from_below(monitor, "OLf", olf, SETTLE_S)
+    else:
+        wobble_dac = calibration["wobble_dac"]
+
+    left_px, calibration = align_setting(
+        monitor, "deflectors.ShiftBal", measure_tilt_under_shift,
+        first_dac=FIRST_BALANCE_STEP_DAC,
+        largest_dac=LARGEST_BALANCE_STEP_DAC,
+        clear_change=CLEAR_CHANGE_PX,
+        centring="CLA1",
+        settle_s=SETTLE_S,
+        calibration=calibration,
+    )
+    calibration["wobble_dac"] = wobble_dac
+    save_calibration(find_calibration_file(SIMULATED), "ShiftBal", calibration)
+
 except BaseException:
     print("every value that the script changed -> its value at the start")
     try:
-        leave_mode(monitor, DIFF, mode_values)
+        leave_mode(monitor, MAG, mode_values)
     finally:
         reset_to_start(monitor, values_at_start)
     raise
+
 print("every value but ShiftBal -> its value at the start")
-# reset_to_start runs even if a step before it fails.
 try:
-    leave_mode(monitor, DIFF, mode_values)
+    leave_mode(monitor, MAG, mode_values)
 finally:
     reset_to_start(
         monitor,

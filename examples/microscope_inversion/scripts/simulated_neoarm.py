@@ -185,7 +185,7 @@ def condenser_aperture(console):
 # Every recording and fit uses BALANCE_AS_BUILT. It shares the whole coil current (at_rest 1).
 # The principal said: "as you adjust the balance, because we adjust the total balance, the center
 # of the beam moves".
-BALANCE_AS_BUILT = dict(at_rest=1.0, sign=1.0, curve=0.0, coil_turn_rad=0.0)
+BALANCE_AS_BUILT = dict(at_rest=1.0, sign=1.0, curve=0.0, coil_turn_rad=0.0, scale=1.0)
 
 # The share of each condenser deflector's kick in the upper coils at the console's balances. The
 # code below sets it after the column exists.
@@ -230,7 +230,7 @@ def whole_column(console, voltage_v, aligning_kick=None, balance=BALANCE_AS_BUIL
             console_share = (lower - single_z) / (lower - upper)
         else:
             console_share = CONSOLE_SHARE[name]
-        share_change = HIDDEN["balance_per_dac"] * (
+        share_change = balance["scale"] * HIDDEN["balance_per_dac"] * (
             np.asarray(console[balance_name], float) - np.asarray(ALIGNED[balance_name], float)
         )
         # sign -1 makes a balance that turns the other way. curve bends the straight-line change d

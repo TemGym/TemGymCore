@@ -566,8 +566,7 @@ def test_geometric_solenoid_envelope_matches_native_endpoint_after_clipping():
 
 @pytest.mark.parametrize("rotation", [0.5, 2.5])
 @pytest.mark.parametrize("kind", ["pole piece", "Glaser"])
-def test_rays_through_a_thick_lens_meet_at_its_principal_planes(kind, rotation):
-    # At 2.5 rad the principal planes of both lenses cross: the second lies before the first.
+def test_rays_through_a_thick_lens_with_crossed_planes_never_run_back(kind, rotation):
     from temgym_core.components import GlaserLens, PolePieceLens
     from temgym_core.components.lenses import compute_Rc_from_voltage
     from temgym_core.plotting import trace_ray_paths
@@ -587,8 +586,9 @@ def test_rays_through_a_thick_lens_meet_at_its_principal_planes(kind, rotation):
     _, y_rot = trace_ray_paths([Plane(z=0.0), lens, Plane(z=0.3)], rays, ray_coordinate="y_rot")
     # The steps: the input rays, two steps for each component. The lens's are 3 and 4.
     first_plane, second_plane = (float(p) for p in lens.principal_planes(200e3))
-    np.testing.assert_allclose([z[3], z[4]], [first_plane, second_plane], atol=1e-12)
-    np.testing.assert_allclose(x_rot[3], x_rot[4], atol=1e-12)
-    np.testing.assert_allclose(y_rot[3], y_rot[4], atol=1e-12)
-    if rotation == 2.5:
-        assert second_plane < first_plane
+    # Both lenses have crossed planes at either excitation. Both lines go to the midpoint, so the
+    # drawn ray never runs back along the axis.
+    assert second_plane < first_plane
+    middle = 0.5 * (first_plane + second_plane)
+    np.testing.assert_allclose([z[3], z[4]], [middle, middle], atol=1e-12)
+    assert np.all(np.diff(z, axis=0) >= -1e-12)

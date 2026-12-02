@@ -462,8 +462,16 @@ def column_matrix(components, *, source_z=0., voltage=200e3,
     This is exact for affine optics and a local linearisation for aberrated
     optics. It describes ray coordinates, not transmission or interference.
     Source z is in metres, voltage in volts, and reference angles in radians.
-    Component parameters remain differentiable through this calculation.
+    Component parameters remain differentiable through this calculation. The trace is compiled
+    once for each column structure, so a call with new component values runs it as one call.
     """
+    return _column_matrix_compiled(
+        list(components), source_z, voltage, jnp.asarray(reference, dtype=float)
+    )
+
+
+@jax.jit
+def _column_matrix_compiled(components, source_z, voltage, reference):
     def trace(q):
         ray = Ray(x=q[0], y=q[1], dx=q[2], dy=q[3],
                   z=source_z, pathlength=0., voltage=voltage)
@@ -471,7 +479,6 @@ def column_matrix(components, *, source_z=0., voltage=200e3,
         values = jnp.stack((out.x, out.y, out.dx, out.dy))
         return values, values
 
-    reference = jnp.asarray(reference, dtype=float)
     linear, values = jax.jacfwd(trace, has_aux=True)(reference)
     offset = values - linear @ reference
     return jnp.eye(5).at[:4, :4].set(linear).at[:4, 4].set(offset)
