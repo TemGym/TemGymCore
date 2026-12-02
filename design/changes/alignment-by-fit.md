@@ -90,6 +90,14 @@ the record, decided by the author while building:
 - Diff focus: the guide's shift wobble cannot tell IL1 from ShiftBal. The principal chose
   (2026-12-01) the shift balance in MAG with two objective focuses, then diff focus by the guide's
   test. On the simulated NEOARM ShiftBal ends within 50 units and IL1 within 1 unit of the truth.
+  The principal then had the guide's order tried (2026-12-02): DIFF FOCUS at the smallest
+  transmitted spot with CL3 1600 units below for a parallel beam, then the shift balance by the
+  guide's test in DIFF. The smallest spot found the focus alone, and 18 knob steps off in the
+  chain, where the beam is less parallel. In the guide's test, one knob step moves ShiftBal's
+  answer about 160 units. The pattern that DIFF FOCUS gives the 4 numbers is nearly a sum of the
+  two balance patterns (smallest singular value 0.019), so a joint fit of the three would leave
+  about 110 units from the simulated noise alone. An IL1 that comes from MAG, from above, also
+  lagged by about 15 knob steps. The principal kept the MAG two-focus shift balance.
 - jemwrap's IL1 is free lens control, which holds IL1 in MAG too. The principal approved
   (2026-12-02) a DIFF FOCUS control in jemwrap: `eos.diff_focus_steps`, the steps a script turned
   the console's knob (PyJEM `EOS3.SetDiffFocus`, at most 50 a call, only in TEM DIFF, turned back by
