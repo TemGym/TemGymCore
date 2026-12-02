@@ -23,12 +23,11 @@ if SIMULATED:
     from simulated_neoarm import install_simulated_neoarm
 
     install_simulated_neoarm()
-from PyJEM import TEM3, detector, sightx  # noqa: E402
-
 from jemwrap import MicroscopeMonitor, PyJEMAdapter  # noqa: E402
 from jemwrap.control import read_value, read_values, reset_to_start, set_value  # noqa: E402
 from microscope_functions import (  # noqa: E402
     APPROACH_DAC,
+    GOOD_ENOUGH_PX,
     centre_beam,
     check_binning,
     enter_mode,
@@ -38,6 +37,7 @@ from microscope_functions import (  # noqa: E402
     measure_beam_offsets_under_wobble,
     split_by_wobble_power,
 )
+from PyJEM import TEM3, detector, sightx  # noqa: E402
 
 adapter = PyJEMAdapter(
     connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx
@@ -138,7 +138,7 @@ try:
             continue
         left_px = measure_spot_under_shift(knob)
         changeable_px = abs(np.dot(left_px, line[0])) / np.linalg.norm(line[0])
-        limit_px = 3 * noise_px + 0.5 * np.linalg.norm(line[0]) / step
+        limit_px = GOOD_ENOUGH_PX
         if changeable_px < limit_px:
             break
         step = max(step // 2, 1)

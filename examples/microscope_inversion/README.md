@@ -16,7 +16,8 @@ in `design/examples.md`, and the record of how this version was built in
 - `notebooks/`: notebook 1 (`neoarm_model.ipynb`), notebook 2 (`neoarm_fit.ipynb`),
   `alignment.ipynb`, and one practice notebook per alignment (`alignment_gun.ipynb`,
   `alignment_condenser_aperture.ipynb`, `alignment_condenser_stigmator.ipynb`,
-  `alignment_tilt_balance.ipynb`, `alignment_shift_balance.ipynb`). Their console is
+  `alignment_tilt_balance.ipynb`, `alignment_shift_balance.ipynb`, `alignment_diff_focus.ipynb`,
+  `alignment_spot_alignment.ipynb`). Their console is
   `alignment_console.py`, its ray views `ray_views.py`. The checks of the balance scripts are in
   `notebooks/checks/`.
 - `recordings/`: the small tables that the fits read. The console's lens tables of 2026-11-17
@@ -94,14 +95,14 @@ with no model. Then the recording and the fit give a predictor of the microscope
    its setting the same way (`align_setting` in `microscope_functions.py`): a test change shows
    the error, a first step of 1 DAC unit doubles until the response changes clearly, a 3 x 3 grid
    of the setting and a fit give the setting where the response is zero, and a finer grid follows
-   until what is left lies within 3 noise widths and half a unit. The scales and the fitted matrix
+   until what is left lies within 3 px (`GOOD_ENOUGH_PX`). The scales and the fitted matrix
    go to `scripts/output/alignment_calibration.json`; with it, later runs take one to three
-   measurements instead of a grid. `tilt_balance.py` and `centre_aperture.py` use `align`, a
-   shorter form of the same method: they perturb a second setting (CLA2, or CL3 through the
-   crossover) on a grid, fit how far the beam shifts per unit of it, and set their own setting
-   where that shift is zero. Their calibration keeps the perturbation, the steps and the fitted
-   slopes, so later runs jump with one to three measurements, as `align_setting` does. The guide
-   adjusts each setting by hand instead.
+   measurements instead of a grid. `tilt_balance.py` and `centre_aperture.py` call `align`, which
+   builds the measurement and calls `align_setting`. It perturbs a second setting (CLA2, or CL3
+   through the crossover) on a grid and fits how far the beam shifts per unit of it. Then
+   `align_setting` sets the first setting where that shift is zero. Their calibration also keeps
+   the perturbation.
+   The guide adjusts each setting by hand instead.
    - `gun_alignment.py`: GunA2 where the anode wobbler leaves the beam in place, GunA1 where spot
      size 1 leaves the beam where spot size 5 put it (E27).
    - `spot_alignment.py`: SpotA at each spot size, so that the converged beam lies where spot size
@@ -122,7 +123,8 @@ with no model. Then the recording and the fit give a predictor of the microscope
    - `ht_centre.py`: CLA2 where the HT wobbler oscillates the image least, on a specimen with
      features in focus (E24).
    - `align_all.py`: every script above in this order, repeated until a pass changes no setting by
-     more than its noise (E37, E38, E39). It prints two lines a step and the time of each.
+     enough to move its response by 3 px (E37, E38, E39). It prints two lines a step and the
+     time of each.
 
 ### Part 2: the predictor
 
@@ -175,7 +177,7 @@ with no model. Then the recording and the fit give a predictor of the microscope
 - `microscope_functions.py`: the functions that more than one script needs. They find the beam
   and its shape, centre it, find a lost beam, wobble a deflector, bring a lens from below and
   measure a shift of features. `align_setting` is the shared method of the alignment scripts, and
-  `align` its shorter form for a setting tested by perturbing a second one.
+  `align` builds its measurement for a setting tested by perturbing a second one.
 
 ## At the NEOARM for the first time
 
@@ -207,8 +209,11 @@ What may differ at the real NEOARM:
   version.
 - The balance scripts fit a flat surface over the 3 x 3 grid, or a curved one when the flat one
   misses the points by more than 3 times the noise. A balance law more curved than a quadratic
-  leaves a few px. The scripts print what is left in proportion to the wobble and with its cube.
-  No balance removes the part with the cube (the lenses' spherical aberration).
+  leaves a few px. The shift balance's wobble measurement splits off the part with the cube of
+  the wobble. `tilt_balance.py` perturbs CLA2 on three values per axis and cannot, so the part
+  with the cube (the lenses' spherical aberration) adds to its slope. Its zero then depends a
+  little on the size of the CLA2 grid. On the simulated NEOARM it lands at the same TiltBal as
+  the older wobble measurement. On the real column this is not checked.
 - The change of spot size changes CL1 and SPOT ALIGN with the gun. On the simulated NEOARM it moves
   the beam about 76 px at X25k even with the right gun. GUN SHIFT then ends about 400 units from the
   right value, where spot size 5 to 1 moves the beam under 1 px (E27 asks for 10).
@@ -235,8 +240,9 @@ What may differ at the real NEOARM:
 - The scripts that converge a spot in DIFF (`shift_balance.py`, the gold ruler) do not limit the
   dose on the SightX. Check the exposure first.
 - `centre_aperture.py` perturbs CL3 each side of the crossover at X50k, doubling from 1 unit until
-  the beam shifts 40 px, and it waits 0.2 s after each Apt3 change. The aperture motor may need
-  longer. The size of one Apt3 unit on the NEOARM is not known: the first trial step is 1 unit.
+  the grid's edge puts the beam 40 px from rest, and it waits 0.2 s after each Apt3 change. The
+  aperture motor may need longer. The size of one Apt3 unit on the NEOARM is not known: the
+  first trial step is 1 unit.
 - Gun shift and spot alignment both watch where the beam lies as the spot size changes. With a
   SpotA kept per spot size they partly make up for each other; `align_all.py` repeats until both
   settle. The simulated console keeps SpotA per spot size since 2026-12-01.

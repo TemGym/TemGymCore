@@ -22,12 +22,11 @@ if SIMULATED:
     from simulated_neoarm import install_simulated_neoarm
 
     install_simulated_neoarm()
-from PyJEM import TEM3, detector, sightx  # noqa: E402
-
 from jemwrap import MicroscopeMonitor, PyJEMAdapter  # noqa: E402
 from jemwrap.control import read_value, read_values, reset_to_start, set_value  # noqa: E402
 from microscope_functions import (  # noqa: E402
     CENTRING_TRIAL_DAC,
+    GOOD_ENOUGH_PX,
     align_setting,
     centre_beam,
     check_binning,
@@ -42,6 +41,7 @@ from microscope_functions import (  # noqa: E402
     set_lens_from_below,
     split_by_wobble_power,
 )
+from PyJEM import TEM3, detector, sightx  # noqa: E402
 
 adapter = PyJEMAdapter(
     connect=not SIMULATED, tem3_module=TEM3, detector_module=detector, sightx_module=sightx
@@ -121,6 +121,7 @@ try:
         first_dac=FIRST_BALANCE_STEP_DAC,
         largest_dac=LARGEST_BALANCE_STEP_DAC,
         clear_change=CLEAR_CHANGE_PX,
+        good_enough=GOOD_ENOUGH_PX,
         centring="CLA1",
         settle_s=SETTLE_S,
         calibration=calibration,

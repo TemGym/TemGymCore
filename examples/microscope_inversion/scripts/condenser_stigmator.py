@@ -65,6 +65,7 @@ LARGEST_CL3_STEPS = 30
 FIRST_STEP_DAC = 1
 LARGEST_STEP_DAC = 8192
 CLEAR_CHANGE = 0.1
+GOOD_ENOUGH_ELLIPTICITY = 0.05
 
 SETTLE_S = 0.0 if SIMULATED else 0.2
 SETTLE_SELECTOR_S = 0.0 if SIMULATED else 1.0
@@ -115,6 +116,7 @@ try:
         first_dac=FIRST_STEP_DAC,
         largest_dac=LARGEST_STEP_DAC,
         clear_change=CLEAR_CHANGE,
+        good_enough=GOOD_ENOUGH_ELLIPTICITY,
         centring="CLA1",
         settle_s=SETTLE_S,
         calibration=load_calibration(calibrations, "CLs"),

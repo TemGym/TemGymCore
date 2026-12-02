@@ -360,11 +360,11 @@ def spot_values(scope, spot):
     }
 
 
-def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=None):
+def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=None, spots=(4, 0)):
     """Return a PNG of the beam's centre for the two sides of a gun test, and the scales.
 
     ``test`` is "anode wobbler" or "spot sizes". ``right_gun`` holds the right GunA1 and GunA2.
-    ``cl3_dac_by_spot`` holds the CL3 of spot sizes 5 and 1 (PyJEM's 4 and 0) for "spot sizes".
+    ``cl3_dac_by_spot`` holds the CL3 of the two ``spots`` (PyJEM's index) for "spot sizes".
     """
     voltage_v = scope.beam_voltage_v()
     console = dict(scope.physical_setting().console)
@@ -374,7 +374,7 @@ def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=Non
             settings = [values | {"A2Wobble": 1.0}, values | {"A2Wobble": -1.0}]
         else:
             settings = [values | spot_values(scope, spot) | {"CL3": cl3_dac_by_spot[spot]}
-                        for spot in (4, 0)]
+                        for spot in spots]
         pair = []
         for setting in settings:
             column, source_z, mean, _ = column_to_specimen(scope, setting)
@@ -387,7 +387,7 @@ def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=Non
     _, _, mean, _ = column_to_specimen(scope, console | {"A2Wobble": 0.0})
     ends = [position_at(z, position, SPECIMEN_Z)[0] for z, position in traced[:2]]
     names = ("the anode wobbler's two sides" if test == "anode wobbler"
-             else "spot size 5 (red) and spot size 1 (blue)")
+             else f"spot size {spots[0] + 1} (red) and spot size {spots[1] + 1} (blue)")
     # The beam's middle runs from the crossover through the condenser aperture's centre.
     results = [
         f"The crossover sits {np.hypot(*mean[:2]) * 1e6:.1f} um off the axis.",
