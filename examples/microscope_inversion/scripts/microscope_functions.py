@@ -1,15 +1,17 @@
 """Functions that more than one microscope script needs.
 
-`record_lens_changes.py` and `centre_beam.py` both find the beam in a SightX frame. The two
-pivot-point scripts, `tilt_balance.py` and `shift_balance.py`, both wobble a deflector, set a
-balance and centre the beam. `record_rulers.py` and `calibrate_cla2_tilt.py` both measure a gold
-film's rings. The check notebooks run the scripts with run_script_quietly. These
+`record_lens_changes.py` and `centre_beam.py` both find the beam in a SightX frame. Every
+alignment script sets its setting with `align_setting`: a test change shows the error, a 3 x 3
+grid of the setting and a fit give the setting where the error is zero, and a saved calibration
+makes later runs short. `record_rulers.py` and `calibrate_cla2_tilt.py` both measure a gold
+film's rings. The notebooks in notebooks/checks/ run the scripts with run_script_quietly. These
 functions live here once (rule 5 of the pyjem skill). The file
 has plain functions and no state. Each function that handles the microscope takes the monitor first.
 """
 
 import contextlib
 import io
+import json
 import runpy
 import time
 from pathlib import Path
@@ -28,25 +30,6 @@ CENTRING_TRIAL_DAC = 20
 # are choices.
 SMALLEST_TRIAL_MOVE_PX = 2.0
 LARGEST_TRIAL_DAC = 8192
-# find_pivot_point changes a balance by BALANCE_TRIAL_DAC to learn how the oscillation follows it.
-# On the simulated NEOARM 100 units change the oscillation by about 3 px at X200k and 11 px at
-# 150 cm. The noise is about 0.1 px. The value is a choice.
-BALANCE_TRIAL_DAC = 100
-# A change of a balance can move the beam with the wobbler off. On the simulated NEOARM 100 units
-# of TiltBal move it about 37 px at X200k. So a balance moves BALANCE_STEP_DAC units at a time,
-# and the beam is centred after each step. The value is a choice: about 10 to 25 px a step.
-BALANCE_STEP_DAC = 25
-# find_pivot_point changes a balance at most this far in one go, so that a noisy estimate cannot
-# send it far away. The value is a choice, more than the pivot errors of the simulated NEOARM.
-LARGEST_BALANCE_CHANGE_DAC = 2000
-# remove_misalignment makes at most MAX_STEPS estimates. A step that lowers the measurement below
-# SUCCESS_FRACTION of the one before is worth another. The values are choices.
-MAX_STEPS = 10
-SUCCESS_FRACTION = 0.9
-# When a wobble throws the beam off the SightX, a smaller wobble measures the oscillation, down to
-# 1 / SMALLEST_WOBBLE_FRACTION of the script's amplitude. The value is a choice.
-SMALLEST_WOBBLE_FRACTION = 8
-
 # A frame holds a beam where its brightest pixel is this many noise widths above the median. A frame
 # of the simulated SightX with no beam peaks 5 noise widths above the median. The cut for the beam
 # pixels is also at least BEAM_CUT_NOISE noise widths. This cut keeps noise at the edge out of the
@@ -147,215 +130,353 @@ def beam_shape(frame):
     return np.array([sxx - syy, 2 * sxy]) / (sxx + syy)
 
 
-def oscillation(monitor, wobbler, kick, settle_s):
-    """Move ``wobbler`` (such as CLA2) by +kick and -kick, with a frame at each, then back.
+WOBBLE_FRACTIONS = np.array([-1.0, -0.5, 0.5, 1.0])
+WOBBLE_POWERS = np.column_stack([WOBBLE_FRACTIONS, WOBBLE_FRACTIONS**2, WOBBLE_FRACTIONS**3])
+LARGEST_WOBBLE_OFFSET_PX = 40
 
-    Return how far the beam moves on the SightX from the - side to the + side (px, x and y). NaN
-    means that a frame had no whole beam. This is one cycle of the console's wobbler.
+GRID_STEPS = np.array([(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)])
+SEARCH_EDGE_STEPS = 3
+DOWNHILL_ITERATIONS = 50
+SETTLED_STEPS = 1e-3
+MAX_GRIDS = 8
+NOISE_WIDTHS = 3
+CALIBRATED_STEPS = 3
+SMALLEST_NOISE = 1e-3
+
+
+def set_and_wait(monitor, setting, value, settle_s):
+    """Set a value, such as deflectors.CLA2 to (32768, 32768), print it and wait settle_s."""
+    value = tuple(int(v) for v in value)
+    print(f"{setting.split('.')[-1]} -> {value}")
+    set_value(monitor, setting, value)
+    time.sleep(settle_s)
+
+
+def measure_beam_offsets_under_wobble(monitor, wobbler, wobble_dac, settle_s):
+    """Set CLA2 (or CLA1) to WOBBLE_FRACTIONS of wobble_dac from rest, along x and then along y.
+
+    Return how far the beam lies from rest on the SightX (px), shape (x or y, 4, 2). Frames at
+    rest before and after take out a steady drift.
     """
     rest = np.array(read_value(monitor, f"deflectors.{wobbler}"), dtype=int)
-    sides = []
-    for side in (rest + kick, rest - kick):
-        print(f"{wobbler} -> {tuple(int(v) for v in side)}")
-        set_value(monitor, f"deflectors.{wobbler}", tuple(int(v) for v in side))
-        time.sleep(settle_s)
-        sides.append(np.array(find_beam(take_frame(monitor))[:2]))
-    print(f"{wobbler} -> {tuple(int(v) for v in rest)}")
-    set_value(monitor, f"deflectors.{wobbler}", tuple(int(v) for v in rest))
-    time.sleep(settle_s)
-    return sides[0] - sides[1]
+    offsets_px = np.full((2, len(WOBBLE_FRACTIONS), 2), np.nan)
+
+    for i, direction in enumerate((X, Y)):
+        centre_before = np.array(find_beam(take_frame(monitor))[:2])
+        centres = []
+        for fraction in WOBBLE_FRACTIONS:
+            wobbled = rest + np.round(fraction * wobble_dac) * direction
+            set_and_wait(monitor, f"deflectors.{wobbler}", wobbled, settle_s)
+            centres.append(find_beam(take_frame(monitor))[:2])
+        set_and_wait(monitor, f"deflectors.{wobbler}", rest, settle_s)
+        centre_after = np.array(find_beam(take_frame(monitor))[:2])
+
+        frame_times = np.arange(1, len(WOBBLE_FRACTIONS) + 1) / (len(WOBBLE_FRACTIONS) + 1)
+        centres_at_rest = centre_before + np.outer(frame_times, centre_after - centre_before)
+        offsets_px[i] = np.array(centres) - centres_at_rest
+
+    return offsets_px
 
 
-def change_setting_keeping_beam_centred(
-    monitor, setting, change, step_dac, centring, response, settle_s
+def split_by_wobble_power(offsets_px):
+    """Split the beam's offsets into parts in proportion to the wobble, its square and its cube.
+
+    Each part is its offset on the SightX at the full wobble (px), shape (3, x or y, 2).
+    """
+    along_fractions = offsets_px.transpose(1, 0, 2).reshape(len(WOBBLE_FRACTIONS), 4)
+    parts_px = np.linalg.lstsq(WOBBLE_POWERS, along_fractions, rcond=None)[0]
+    return parts_px.reshape(3, 2, 2)
+
+
+def find_wobble_size(monitor, wobbler, first_dac, largest_dac, settle_s):
+    """Double the wobble of CLA2 (or CLA1) from first_dac units until the beam lies
+    LARGEST_WOBBLE_OFFSET_PX from rest on the SightX, up to largest_dac units.
+    """
+    wobble_dac = first_dac
+    while True:
+        offsets_px = measure_beam_offsets_under_wobble(monitor, wobbler, wobble_dac, settle_s)
+        if np.isnan(offsets_px).any():
+            if wobble_dac == first_dac:
+                raise RuntimeError(f"{wobbler} ± {first_dac} units takes the beam off the SightX")
+            return wobble_dac // 4
+        largest_offset_px = np.hypot(*offsets_px.reshape(-1, 2).T).max()
+        if largest_offset_px >= LARGEST_WOBBLE_OFFSET_PX or 2 * wobble_dac > largest_dac:
+            return wobble_dac
+        wobble_dac *= 2
+
+
+def build_polynomial(steps, curved):
+    """Return the columns 1, u, v (and u², uv, v² if curved) for grid steps (u, v)."""
+    u, v = steps[:, 0], steps[:, 1]
+    columns = [np.ones_like(u), u, v]
+    if curved:
+        columns += [u**2, u * v, v**2]
+    return np.column_stack(columns)
+
+
+def build_polynomial_slopes(step, curved):
+    """Return how build_polynomial changes with u and with v at one grid step (u, v)."""
+    u, v = step
+    along_u = [0.0, 1.0, 0.0] + ([2 * u, v, 0.0] if curved else [])
+    along_v = [0.0, 0.0, 1.0] + ([0.0, u, 2 * v] if curved else [])
+    return np.array([along_u, along_v])
+
+
+def set_keeping_beam_centred(
+    monitor, setting, value, step_dac, centring, response, settle_s, approach_dac=0,
+    largest_value=65535,
 ):
-    """Change ``setting`` (such as deflectors.TiltBal) by ``change`` (x, y), ``step_dac`` at a time.
+    """Set a value, such as deflectors.TiltBal to (26000, 25000), in steps of at most step_dac.
 
-    After each step ``centring`` (CLA1 or PLA) brings the beam back to the middle of the SightX, as
-    an operator follows the beam with BEAM SHIFT. ``response`` is how ``centring`` moves the beam.
+    CLA1 (or PLA) centres the beam after each step. A step that loses the beam goes back and
+    halves. With approach_dac the value comes from approach_dac below, for a drive with backlash.
     """
-    value = np.array(read_value(monitor, setting), dtype=int)
-    target = value + np.asarray(change, dtype=int)
-    while (value != target).any():
-        value = value + np.clip(target - value, -step_dac, step_dac)
-        print(f"{setting.split('.')[-1]} -> {tuple(int(v) for v in value)}")
-        set_value(monitor, setting, tuple(int(v) for v in value))
-        time.sleep(settle_s)
-        centre_beam(monitor, centring, CENTRING_TRIAL_DAC, settle_s, response)
+    current = np.array(read_value(monitor, setting), dtype=int)
+    target = np.asarray(value, dtype=int)
+    step_dac = np.array(step_dac, dtype=int)
+    if (target - approach_dac < 0).any() or (target > largest_value).any():
+        raise RuntimeError(f"{setting} {tuple(target)} lies outside 0 to {largest_value}")
+
+    for goal in (target - approach_dac, target) if approach_dac else (target,):
+        while (current != goal).any():
+            stepped = current + np.clip(goal - current, -step_dac, step_dac)
+            set_and_wait(monitor, setting, stepped, settle_s)
+            if centring is None:
+                current = stepped
+                continue
+            try:
+                centre_beam(monitor, centring, CENTRING_TRIAL_DAC, settle_s, response)
+            except RuntimeError:
+                set_and_wait(monitor, setting, current, settle_s)
+                if (step_dac <= 1).all():
+                    raise RuntimeError(f"one unit of {setting} takes the beam off the SightX")
+                step_dac = np.maximum(step_dac // 2, 1)
+                continue
+            current = stepped
 
 
-def move_setting_to(monitor, setting, value, step_dac, centring, response, settle_s):
-    """Move ``setting`` to ``value`` in steps, with the beam centred after each. False if lost.
-
-    A lost beam leaves the setting at the step where the beam was lost.
-    """
-    change = np.asarray(value) - np.array(read_value(monitor, setting), dtype=int)
-    try:
-        change_setting_keeping_beam_centred(
-            monitor, setting, change, step_dac, centring, response, settle_s
-        )
-    except RuntimeError as error:
-        print(error)
-        return False
-    return True
-
-
-def return_setting_to(monitor, setting, value, centring, centring_trial_dac, settle_s):
-    """Set ``setting`` straight back to ``value``, where the beam was, and centre the beam again."""
-    print(f"{setting.split('.')[-1]} -> {tuple(int(v) for v in value)}, back")
-    set_value(monitor, setting, tuple(int(v) for v in value))
-    time.sleep(settle_s)
-    centre_beam(monitor, centring, centring_trial_dac, settle_s)
-
-
-def print_what_is_left(name, left, change_per_dac, along):
-    """Say that ``name`` cannot lower ``left`` further, and for one direction which part it misses.
-
-    A change along one direction moves the measurement along one line (``change_per_dac``). The part
-    across that line is one that this setting cannot change.
-    """
-    print(f"{name} cannot lower {np.round(left, 2)} further")
-    if len(along) == 1 and change_per_dac is not None:
-        line = change_per_dac[:, 0]
-        across = abs(np.cross(left, line)) / np.hypot(*line)
-        print(f"{across:.1f} of it is a part that {name} does not change along this direction")
-
-
-def remove_misalignment(
-    monitor, *, setting, measure_misalignment, along=(X, Y), trial_dac, largest_dac, step_dac,
-    centring, centring_trial_dac=CENTRING_TRIAL_DAC, settle_s, good_enough,
+def find_steps(
+    monitor, setting, measure, at_start, first_dac, largest_dac, clear_change, set_setting,
+    flat_is_fine=False,
 ):
-    """Change ``setting`` (such as deflectors.GunA2) until the misalignment is smallest.
-
-    ``measure_misalignment()`` gives it (x, y), such as how far the anode wobbler moves the beam.
-    The setting changes along ``along`` and ends where the misalignment was smallest. NaN: no beam.
+    """Double a step of the setting from first_dac units, along x and then along y, until the
+    measured response changes by clear_change, or one step before it is lost. Return both steps.
+    With flat_is_fine, a response that stays flat up to largest_dac keeps the largest step.
     """
-    response = centre_beam(monitor, centring, centring_trial_dac, settle_s)
-    name = setting.split(".")[-1]
-    smallest_at = np.array(read_value(monitor, setting), dtype=int)
-    smallest = measure_misalignment()
-    if np.isnan(smallest).any():
-        raise RuntimeError(f"no beam to measure before {name} changed")
-    change_per_dac = None
-    for _ in range(MAX_STEPS):
-        if np.hypot(*smallest) < good_enough:
-            return smallest
-        # A trial change along each direction gives how the measurement follows the setting. A trial
-        # that loses the beam goes the other way instead.
-        values, trials = [smallest], []
-        for direction in along:
-            start = np.array(read_value(monitor, setting), dtype=int)
-            for trial in (trial_dac, -trial_dac):
-                kept = move_setting_to(monitor, setting, start + trial * direction, step_dac,
-                                       centring, response, settle_s)
-                value = measure_misalignment() if kept else np.full(2, np.nan)
-                if not np.isnan(value).any():
+    start = np.array(read_value(monitor, setting), dtype=int)
+    steps_dac = []
+    for axis, direction in (("x", X), ("y", Y)):
+        step_dac = first_dac
+        while True:
+            set_setting(start + step_dac * direction, (step_dac, step_dac))
+            change = np.linalg.norm(measure() - at_start)
+            if np.isnan(change):
+                if step_dac == first_dac:
+                    set_setting(start, (step_dac, step_dac))
+                    raise RuntimeError(f"{first_dac} units of {setting} lose the response")
+                step_dac //= 2
+                break
+            if change >= clear_change:
+                break
+            if 2 * step_dac > largest_dac:
+                if flat_is_fine:
                     break
-                return_setting_to(monitor, setting, start, centring, centring_trial_dac, settle_s)
-            if np.isnan(value).any():
-                print(f"{name} stops: a trial change either way loses the beam")
-                return_setting_to(
-                    monitor, setting, smallest_at, centring, centring_trial_dac, settle_s
+                set_setting(start, (step_dac, step_dac))
+                raise RuntimeError(
+                    f"{step_dac} units of {setting} along {axis} change the response only "
+                    f"{change:.3g}"
                 )
-                return smallest
-            values.append(value)
-            trials.append(trial)
-        change_per_dac = np.column_stack(
-            [(values[k + 1] - values[k]) / trials[k] for k in range(len(along))]
-        )
-        # The measurement changes in a straight line with the setting, so the trials give the change
-        # that leaves the least.
-        amounts = -np.linalg.lstsq(change_per_dac, values[-1], rcond=None)[0]
-        change = sum(amount * direction for amount, direction in zip(amounts, along))
-        change = change * min(1.0, largest_dac / max(np.abs(change).max(), 1.0))
-        target = np.array(read_value(monitor, setting), dtype=int) + np.round(change).astype(int)
-        kept = move_setting_to(monitor, setting, target, step_dac, centring, response, settle_s)
-        here = measure_misalignment() if kept else np.full(2, np.nan)
-        # A step that loses the beam or raises the measurement goes back. A step that hardly
-        # lowers it is the last one.
-        if np.isnan(here).any() or np.hypot(*here) > np.hypot(*smallest):
-            print_what_is_left(name, smallest, change_per_dac, along)
-            return_setting_to(monitor, setting, smallest_at, centring, centring_trial_dac, settle_s)
-            return smallest
-        hardly_lower = np.hypot(*here) > SUCCESS_FRACTION * np.hypot(*smallest)
-        smallest_at, smallest = np.array(read_value(monitor, setting), dtype=int), here
-        if hardly_lower:
-            print_what_is_left(name, smallest, change_per_dac, along)
-            return smallest
-    print(f"{name} still changing after {MAX_STEPS} steps: it keeps its smallest value")
-    return smallest
+            step_dac *= 2
+        set_setting(start, (step_dac, step_dac))
+        steps_dac.append(step_dac)
+    return np.array(steps_dac)
 
 
-def wobble_oscillation(monitor, wobbler, kick, settle_s):
-    """Return the oscillation (px, x and y) of a wobble of ``kick`` of ``wobbler``, such as CLA2.
-
-    When the wobble throws the beam off the SightX, a smaller one measures it. Its oscillation,
-    scaled up to ``kick``, stands for that of the whole wobble.
+def fit_grid(responses, noise, always_curved=False):
+    """Fit the responses at GRID_STEPS with a plane, or a curved surface when the plane misses
+    them by more than NOISE_WIDTHS noise widths. Return the coefficients, curved, the misfit.
     """
-    fraction = 1
-    while fraction <= SMALLEST_WOBBLE_FRACTION:
-        moved = oscillation(monitor, wobbler, kick // fraction, settle_s)
-        if not np.isnan(moved).any():
-            return moved * np.abs(kick).max() / np.abs(kick // fraction).max()
-        fraction *= 2
-        print(f"the wobble of {wobbler} lost the beam: it is now 1/{fraction} as large")
-    return np.full(2, np.nan)
+    kept = ~np.isnan(responses).any(axis=1)
+    if kept.sum() < 6:
+        raise RuntimeError(f"the beam left the SightX at {9 - kept.sum()} of the 9 grid points")
+    for curved in (True,) if always_curved else (False, True):
+        polynomial = build_polynomial(GRID_STEPS[kept], curved)
+        coefficients = np.linalg.lstsq(polynomial, responses[kept], rcond=None)[0]
+        misfit = np.sqrt(np.mean((polynomial @ coefficients - responses[kept]) ** 2))
+        if misfit < NOISE_WIDTHS * noise or kept.sum() < 9:
+            break
+    return coefficients, curved, misfit
 
 
-def find_pivot_point(
-    monitor, balance, direction, wobbler, wobble_dac, centring, centring_trial_dac, settle_s,
-    good_enough_px,
+def find_zero_of_fit(responses, coefficients, curved):
+    """Follow the fit downhill from the grid point with the smallest response, and return the
+    grid step where the fitted response is zero (or smallest), within SEARCH_EDGE_STEPS.
+    """
+    def predict(step):
+        return build_polynomial(step[None], curved)[0] @ coefficients
+
+    sizes = np.where(np.isnan(responses).any(axis=1), np.inf, np.linalg.norm(responses, axis=1))
+    step = GRID_STEPS[np.argmin(sizes)].astype(float)
+    best_step = step
+    for _ in range(DOWNHILL_ITERATIONS):
+        slopes = build_polynomial_slopes(step, curved) @ coefficients
+        change = np.linalg.lstsq(slopes.T, -predict(step), rcond=None)[0]
+        step = np.clip(step + change, -SEARCH_EDGE_STEPS, SEARCH_EDGE_STEPS)
+        if np.linalg.norm(predict(step)) < np.linalg.norm(predict(best_step)):
+            best_step = step
+        if np.abs(change).max() < SETTLED_STEPS:
+            break
+    return best_step
+
+
+def find_smallest_of_fit(responses, coefficients):
+    """Return the grid step where a curved fit of one number is smallest, within the edge."""
+    _, gu, gv, guu, guv, gvv = coefficients[:, 0]
+    curvature = np.array([[2 * guu, guv], [guv, 2 * gvv]])
+    if np.linalg.eigvalsh(curvature).min() <= 0:
+        return GRID_STEPS[np.nanargmin(responses[:, 0])].astype(float)
+    return np.clip(np.linalg.solve(curvature, [-gu, -gv]), -SEARCH_EDGE_STEPS, SEARCH_EDGE_STEPS)
+
+
+def split_what_is_left(left, response_per_dac):
+    """Split what is left of the response into the part the setting can change and the rest."""
+    changeable = response_per_dac @ np.linalg.lstsq(response_per_dac, left, rcond=None)[0]
+    return changeable, left - changeable
+
+
+def find_limit_of_what_is_left(noise, response_per_dac):
+    """Return what may be left: NOISE_WIDTHS noise widths, plus half a DAC unit's change.
+
+    The part a setting of x and y can change has two numbers, so its noise is noise * sqrt(2).
+    """
+    return NOISE_WIDTHS * noise * np.sqrt(2) + 0.5 * np.linalg.norm(response_per_dac, 2)
+
+
+def print_value_and_what_is_left(name, value, changeable, unchangeable, limit, noise):
+    """Print the value set and what is left of the response, against its limit."""
+    verdict = "within" if np.linalg.norm(changeable) < limit else "beyond"
+    rest = np.linalg.norm(unchangeable)
+    print(f"{name} now {tuple(int(v) for v in value)}: {np.linalg.norm(changeable):.3g} left, "
+          f"{verdict} the limit {limit:.3g}"
+          + (f", and {rest:.3g} that {name} does not change" if rest > noise else ""))
+
+
+def find_calibration_file(simulated):
+    """Return the file of saved calibrations, one for the simulated and one for the real NEOARM."""
+    name = "alignment_calibration_simulated.json" if simulated else "alignment_calibration.json"
+    return Path(__file__).parent / "output" / name
+
+
+def align_setting(
+    monitor, setting, measure, *, first_dac, largest_dac, clear_change, settle_s,
+    centring=None, centring_trial_dac=CENTRING_TRIAL_DAC, approach_dac=0, largest_value=65535,
+    smallest=False, calibration=None, name=None,
 ):
-    """Change TiltBal (or ShiftBal) along ``direction`` (X or Y) until the wobble of CLA2 (or CLA1)
-    hardly moves the beam on the SightX. Return how far the beam still moves (px, x and y).
+    """Set a value of x and y, such as deflectors.TiltBal, where measure() is zero.
+
+    With smallest, measure() gives one number to make smallest. calibration is a dict of a saved
+    step and matrix: with it, up to CALIBRATED_STEPS measurements replace the grid.
     """
-    return remove_misalignment(
-        monitor, setting=f"deflectors.{balance}",
-        measure_misalignment=lambda: wobble_oscillation(
-            monitor, wobbler, wobble_dac * direction, settle_s),
-        along=(direction,), trial_dac=BALANCE_TRIAL_DAC, largest_dac=LARGEST_BALANCE_CHANGE_DAC,
-        step_dac=BALANCE_STEP_DAC, centring=centring, centring_trial_dac=centring_trial_dac,
-        settle_s=settle_s, good_enough=good_enough_px,
+    name = name or setting.split(".")[-1]
+    response = centre_beam(monitor, centring, centring_trial_dac, settle_s) if centring else None
+
+    def set_setting(value, step_dac):
+        set_keeping_beam_centred(
+            monitor, setting, value, step_dac, centring, response, settle_s, approach_dac,
+            largest_value,
+        )
+
+    first, second = measure(), measure()
+    if np.isnan(first).any() or np.isnan(second).any():
+        raise RuntimeError(f"no response to measure before {name} changes")
+    noise = max(np.sqrt(np.mean((first - second) ** 2) / 2), SMALLEST_NOISE)
+    start = np.array(read_value(monitor, setting), dtype=int)
+
+    if calibration is not None and not smallest:
+        matrix = np.array(calibration["response_per_dac"])
+        largest_jump_dac = SEARCH_EDGE_STEPS * np.array(calibration["steps_dac"])
+        target, left = start, (first + second) / 2
+        for _ in range(CALIBRATED_STEPS):
+            target = target - np.round(np.linalg.lstsq(matrix, left, rcond=None)[0]).astype(int)
+            if (np.abs(target - start) > largest_jump_dac).any():
+                break
+            set_setting(target, calibration["steps_dac"])
+            left = measure()
+            if np.isnan(left).any():
+                break
+            changeable, unchangeable = split_what_is_left(left, matrix)
+            limit = find_limit_of_what_is_left(noise, matrix)
+            if np.linalg.norm(changeable) < limit:
+                print(f"{name}: from the saved calibration")
+                print_value_and_what_is_left(name, target, changeable, unchangeable, limit, noise)
+                return changeable, calibration
+        print(f"{name}: the saved calibration misses, a new grid follows")
+        set_setting(start, calibration["steps_dac"])
+
+    steps_dac = find_steps(
+        monitor, setting, measure, (first + second) / 2, first_dac, largest_dac, clear_change,
+        set_setting, smallest,
     )
+    grid_centre = start
+    for _ in range(MAX_GRIDS):
+        responses = np.array([np.full(len(first), np.nan)] * len(GRID_STEPS))
+        for k, grid_step in enumerate(GRID_STEPS):
+            set_setting(grid_centre + steps_dac * grid_step, steps_dac)
+            responses[k] = measure()
+        coefficients, curved, misfit = fit_grid(responses, noise, always_curved=smallest)
+        if smallest:
+            zero_step = find_smallest_of_fit(responses, coefficients)
+        else:
+            zero_step = find_zero_of_fit(responses, coefficients, curved)
+        fitted_steps_dac = steps_dac
+        target = grid_centre + np.round(zero_step * steps_dac).astype(int)
+        grid_centre = target
+        if np.abs(zero_step).max() >= 0.99 * SEARCH_EDGE_STEPS:
+            continue
+
+        set_setting(target, steps_dac)
+        left = measure()
+        if smallest:
+            break
+        noise = max(noise, misfit)
+        response_per_dac = coefficients[1:3].T / fitted_steps_dac
+        changeable, unchangeable = split_what_is_left(left, response_per_dac)
+        limit = find_limit_of_what_is_left(noise, response_per_dac)
+        if np.linalg.norm(changeable) < limit:
+            break
+        steps_dac = np.maximum(steps_dac // 2, 1)
+    else:
+        set_setting(start, steps_dac)
+        raise RuntimeError(f"{name} did not reach its limit in {MAX_GRIDS} grids")
+
+    shape = "curved" if curved else "plane"
+    print(f"{name}: steps {tuple(int(v) for v in fitted_steps_dac)}, {shape} fit misses "
+          f"{misfit:.3g}, noise {noise:.3g}")
+    if smallest:
+        print(f"{name} now {tuple(int(v) for v in target)}: {left[0]:.3g} at its smallest")
+        return left, None
+    print_value_and_what_is_left(name, target, changeable, unchangeable, limit, noise)
+    calibration = {
+        "steps_dac": [int(v) for v in fitted_steps_dac],
+        "response_per_dac": response_per_dac.tolist(),
+        "noise": float(noise),
+    }
+    return changeable, calibration
 
 
-# move_through_crossover takes CL3 this far below and above its value. A larger step moves the beam
-# from an aperture off the axis further through the crossover, so that a small error shows. The
-# value is a choice, tried on the simulated NEOARM at X50k.
-APERTURE_CL3_STEP_DAC = 4000
-# find_aperture_centre moves the aperture TRIAL_APERTURE_DAC to learn how the beam follows it,
-# at most LARGEST_APERTURE_DAC in one go, APERTURE_STEP_DAC at a time. One Apt3 unit is about
-# 0.1 um on the simulated NEOARM. A step stays well under the 10 um hole, so CLA1 can follow the
-# beam. The values are choices.
-TRIAL_APERTURE_DAC, LARGEST_APERTURE_DAC, APERTURE_STEP_DAC = 50, 150, 20
+def load_calibration(path, name):
+    """Return the saved calibration of one alignment, such as "TiltBal", or None."""
+    if not path.exists():
+        return None
+    return json.loads(path.read_text()).get(name)
 
 
-def move_through_crossover(monitor, settle_s):
-    """Return how far the beam moves on the SightX as CL3 goes from below to above its crossover.
-
-    In px, x and y. CL3 goes APERTURE_CL3_STEP_DAC below and above its value, then back.
-    """
-    cl3 = int(read_value(monitor, "lens.CL3"))
-    centres = []
-    for step in (-APERTURE_CL3_STEP_DAC, APERTURE_CL3_STEP_DAC):
-        set_lens_from_below(monitor, "CL3", cl3 + step, settle_s)
-        centres.append(np.array(find_beam(take_frame(monitor))[:2]))
-    set_lens_from_below(monitor, "CL3", cl3, settle_s)
-    return centres[1] - centres[0]
-
-
-def find_aperture_centre(monitor, settle_s, good_enough_px):
-    """Move the condenser aperture until the beam stays put as CL3 takes it through its crossover.
-
-    CLA1 keeps the beam centred. Return how far the beam still moves (px, x and y).
-    """
-    return remove_misalignment(
-        monitor, setting="apertures.position",
-        measure_misalignment=lambda: move_through_crossover(monitor, settle_s),
-        trial_dac=TRIAL_APERTURE_DAC,
-        largest_dac=LARGEST_APERTURE_DAC, step_dac=APERTURE_STEP_DAC, centring="CLA1",
-        settle_s=settle_s, good_enough=good_enough_px,
-    )
+def save_calibration(path, name, calibration):
+    """Save the calibration of one alignment, with today's date, beside the others in path."""
+    saved = json.loads(path.read_text()) if path.exists() else {}
+    saved[name] = calibration | {"date": time.strftime("%Y-%m-%d")}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(saved, indent=1))
 
 
 def anode_oscillation(monitor, settle_s):
@@ -462,6 +583,25 @@ def feature_shift(first, second):
     ):
         offsets.append(0.5 * (before - after) / (before - 2 * peak + after))
     return column + offsets[1] - columns // 2, row + offsets[0] - rows // 2
+
+
+def shifted(frame, shift_px):
+    """Return ``frame`` with its features shifted by ``shift_px`` (x, y), in px, through its Fourier
+    transform. The frame wraps round at its edges."""
+    ky = np.fft.fftfreq(frame.shape[0])[:, None]
+    kx = np.fft.fftfreq(frame.shape[1])[None, :]
+    phase = np.exp(-2j * np.pi * (kx * shift_px[0] + ky * shift_px[1]))
+    return np.real(np.fft.ifft2(np.fft.fft2(frame) * phase))
+
+
+def image_shift(reference, frame):
+    """Return how far the features of ``frame`` lie from those of ``reference`` (x, y), in px.
+
+    feature_shift's taper pulls a large shift about 1.5 % towards zero. So the frame goes back by
+    the first answer, and a second pass measures the small rest.
+    """
+    shift = np.array(feature_shift(reference, frame))
+    return shift + np.array(feature_shift(reference, shifted(frame, -shift)))
 
 
 def enter_mode(monitor, mode, settle_s):

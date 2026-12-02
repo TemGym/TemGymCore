@@ -34,6 +34,10 @@ from .electronics import NEUTRAL_DAC, Electronics
 LENS_IDS = {"CL1": 0, "CL2": 1, "CL3": 2, "CM": 3, "OLc": 6, "OLf": 7, "OM": 8, "OM2": 9,
             "IL1": 10, "IL2": 11, "IL3": 12, "IL4": 13, "PL1": 14, "PL2": 15, "PL3": 16}
 PROJECTOR_LENSES = ("IL1", "IL2", "IL3", "PL1")
+# One step of the console's DIFF FOCUS knob (EOS3.SetDiffFocus) changes IL1 by this many DAC units in
+# DIFF, at every camera length. The real knob's step and whether it keeps one value per camera length
+# are not known; scripts measure the step instead of assuming it.
+DIFF_FOCUS_DAC_PER_STEP = 4
 #: The console's condenser lenses. With a condenser, CL1, CL3 and CM are modelled and CL2 (not on the NEOARM) must
 #: keep its value; without one, all are accepted and only CL3 may act (through a beam-size law).
 CONDENSER_LENSES = ("CL1", "CL2", "CL3", "CM")
@@ -49,6 +53,26 @@ STEM_FUNCTION_MODES = {0: "Align", 1: "SM-LMAG", 2: "SM-MAG", 3: "AMAG", 4: "uuD
 APERTURE_KINDS = {1: "CLA", 2: "OLA", 3: "HCA", 4: "SAA", 5: "ENTA", 6: "EDS"}
 CONDENSER_APERTURE = 1
 APERTURE_HOME = (2048, 2048)
+
+
+def _rays_at(rays, column, z):
+    """Trace ``rays`` through the parts of ``column`` above ``z`` to the plane ``z``.
+
+    Return the rays there and each ray's weight: what the apertures above let through, as in
+    ``ray_image``. Rays carry no amplitude.
+    """
+    import jax.numpy as jnp
+
+    from ..components import GaussianActionComponent
+    from ..components._base import _uses_default_log_transmission
+    from ..run import run_iter
+
+    above = [part for part in column if float(part.z) < z]
+    weights = jnp.ones_like(rays.x)
+    for component, at in run_iter(rays, [*above, Plane(z=z)]):
+        if isinstance(component, GaussianActionComponent) and not _uses_default_log_transmission(component):
+            weights *= jnp.exp(2 * component.log_transmission(at.r_xy))
+    return at, np.asarray(weights, float)
 
 
 def _run_compiled(bundle, components):
@@ -265,6 +289,15 @@ class SimulatedMicroscope:
         How far the HT wobbler moves the high tension each way (V). 0, the default, leaves it still.
     """
 
+    #: ADF1's scan: its frame (rows, columns) and the side of its square field at the specimen (m). Choices.
+    ADF1_SHAPE = (512, 512)
+    ADF1_FIELD_M = 2e-6
+    #: Probe electrons per scan point, and ADF1's counts per electron that reaches it. Choices.
+    ADF1_ELECTRONS_PER_PIXEL = 1000.0
+    ADF1_COUNTS_PER_ELECTRON = 30.0
+    #: The probe at each scan point: at most this many of the traced rays that the apertures let through.
+    ADF1_PROBE_RAYS = 512
+
     def __init__(self, truth, electronics, *, magnification_table, incident_beam, diffraction_table=None,
                  diffraction_camera_length_m=None, magnification=None, condenser_dac=None, spot_table=None, camera=None,
                  lower_cameras=(), beam_current_a=1.602176634e-9, ray_sample_power=18, detector_samples_per_pixel=1,
@@ -284,8 +317,8 @@ class SimulatedMicroscope:
         self.condenser_dac = {n: int(v) for n, v in (condenser_dac or {}).items() if n in CONDENSER_LENSES}
         self.spot_table = {int(spot): {n: int(v) for n, v in row.items() if n in CONDENSER_LENSES}
                            for spot, row in (spot_table or {}).items()}
-        self.spot_deflectors = {int(spot): {n: [int(v) for v in row[n]] for n in row if n in DEFLECTORS}
-                                for spot, row in (spot_table or {}).items()}
+        self.table_spot_deflectors = {int(spot): {n: [int(v) for v in row[n]] for n in row if n in DEFLECTORS}
+                                      for spot, row in (spot_table or {}).items()}
         self.camera = camera or CameraModel()
         self.lower_cameras = {c.model.name: c for c in sorted(lower_cameras, key=lambda c: c.below_m)}
         if self.camera.name in self.lower_cameras or len(self.lower_cameras) != len(tuple(lower_cameras)):
@@ -550,11 +583,14 @@ class SimulatedMicroscope:
             lengths = np.array([row[0] for row in self.diffraction_table])
             self.camera_length_selector = int(np.argmin(np.abs(lengths - self.diffraction_camera_length_m)))
         self.spot = 2                        # PyJEM index of "spot 3"; not modelled
+        self.diff_focus_steps = 0            # steps of the DIFF FOCUS knob since power-on
         self.direct = {}
         self.flc_switch = {name: 0 for name in LENS_IDS}
         self.flc_value = {name: None for name in LENS_IDS}
         self.deflectors = {name: [NEUTRAL_DAC, NEUTRAL_DAC] for name in DEFLECTORS}
-        self.select_spot(self.spot)          # the spot table's spot alignment, if it has one
+        self.spot_deflectors = {spot: {n: list(v) for n, v in row.items()}
+                                for spot, row in self.table_spot_deflectors.items()}
+        self.take_spot_alignment(self.spot)  # the spot table's spot alignment, if it has one
         self.beam_blank = 0
         # GUN3.SetHtWobbler switches this. While it is on, the high tension alternates between
         # ht_v + ht_wobbler_v and ht_v - ht_wobbler_v from one camera frame to the next. A real wobbler swings it
@@ -578,6 +614,10 @@ class SimulatedMicroscope:
         self.lens_memory = {}                # per lens with hysteresis: (the DAC value it has, its backlash elements)
         self.settle()
         self.screen = 1                      # PyJEM detect3 screen: 0 lower screen, 1 the first camera, 2 the camera below
+        # ADF1's live scan. PyJEM's snapshot of ADF1 stops it, and livestart starts it again.
+        self.adf1_live = True
+        # ADF1 is in the beam's path. Retracted, it sees no electrons.
+        self.adf1_inserted = True
         self.detectors = {}                  # per camera name: the detector settings a script can change
         for name, model in self.camera_models.items():
             binning = max(model.binnings)
@@ -607,8 +647,12 @@ class SimulatedMicroscope:
 
     @property
     def diffraction(self):
-        """True in TEM DIFF mode."""
-        return self.tem_stem == 0 and self.function_mode == 4
+        """True in TEM DIFF mode and in STEM mode.
+
+        In STEM mode the projector lenses show the diffraction pattern at the selected camera length,
+        so they take the DIFF table's row.
+        """
+        return self.tem_stem == 1 or self.function_mode == 4
 
     @property
     def camera_length(self):
@@ -633,7 +677,10 @@ class SimulatedMicroscope:
             if self.diffraction:
                 if not self.diffraction_table:
                     return None
-                return self.diffraction_table[self.camera_length_selector][1].get(name)
+                dac = self.diffraction_table[self.camera_length_selector][1].get(name)
+                if name == "IL1" and dac is not None:
+                    dac += DIFF_FOCUS_DAC_PER_STEP * self.diff_focus_steps
+                return dac
             return self.magnification_table[self.selector][1].get(name)
         if name in OBJECTIVE_LENSES:
             return self.electronics.objective_dac[OBJECTIVE_LENSES.index(name)]
@@ -685,17 +732,24 @@ class SimulatedMicroscope:
 
     def select_spot(self, spot):
         """Select a spot-size index, as the console does: the tables reload, and a deflector that the spot table
-        holds for this spot (the spot alignment ``SpotA``) takes its value.
+        holds for each spot (the spot alignment ``SpotA``) keeps its value for the spot left and takes the value
+        kept for the new spot. A power-on (:meth:`reset`) brings back the console table's values.
 
         Parameters
         ----------
         spot : int
             PyJEM's spot-size index.
         """
+        for name in self.spot_deflectors.get(self.spot, {}):
+            self.spot_deflectors[self.spot][name] = list(self.deflectors[name])
+        self.take_spot_alignment(spot)
+        self.reload_tables()
+
+    def take_spot_alignment(self, spot):
+        """Make ``spot`` the spot-size index and set the deflectors kept for it, such as ``SpotA``."""
         self.spot = int(spot)
         for name, value in self.spot_deflectors.get(self.spot, {}).items():
             self.deflectors[name] = list(value)
-        self.reload_tables()
 
     def reload_tables(self):
         """A selector, function-mode or spot change reloads table values and clears direct settings."""
@@ -708,8 +762,14 @@ class SimulatedMicroscope:
             return float(self.ht_v)
         return float(self.ht_v) + self.ht_wobble_sign * self.ht_wobbler_v
 
-    def physical_setting(self):
+    def physical_setting(self, stem=False):
         """Translate the current DAC values into relative lens strengths and the kick at the specimen.
+
+        Parameters
+        ----------
+        stem : bool, optional
+            Accept STEM mode. Its probe comes from the lens and deflector values alone, for ADF1's
+            scan and for a camera frame of the probe's diffraction pattern.
 
         Returns
         -------
@@ -724,7 +784,8 @@ class SimulatedMicroscope:
         if self.ht_v not in self.truth.voltages_v:
             reasons.append(f"high tension {self.ht_v:g} V is not one of the modelled {self.truth.voltages_v}")
         if self.tem_stem != 0:
-            reasons.append("STEM mode is not modelled")
+            if not stem:
+                reasons.append("STEM mode is not modelled")
         elif self.diffraction and not self.diffraction_table:
             reasons.append("TEM function mode DIFF is not modelled (no diffraction table)")
         elif self.function_mode not in (0, 4):
@@ -872,20 +933,11 @@ class SimulatedMicroscope:
         from ..constants import energy2wavelength
         from ..evaluate import gaussian_image
         from ..gaussian import GaussianBeam
-        from ..components import GaussianActionComponent
-        from ..components._base import _uses_default_log_transmission
-        from ..run import run_iter
         from ..source import decompose_gaussian
 
         z = float(specimen.z)
-        above = [part for part in column if float(part.z) < z]
         below = [part for part in column if float(part.z) > z]
-        # Rays carry no amplitude: the apertures above weight them by their intensity transmission, as in ray_image.
-        weights = jnp.ones_like(rays.x)
-        for component, at in run_iter(rays, [*above, Plane(z=z)]):
-            if isinstance(component, GaussianActionComponent) and not _uses_default_log_transmission(component):
-                weights *= jnp.exp(2 * component.log_transmission(at.r_xy))
-        weights = np.asarray(weights, float)
+        at, weights = _rays_at(rays, column, z)
         transmitted = weights.mean()
         if transmitted == 0:                                # the apertures stop the whole beam
             return np.zeros(detector.shape)
@@ -911,6 +963,97 @@ class SimulatedMicroscope:
         image = gaussian_image(out, camera, samples_per_pixel=1, blur_sigma_m=psf_sigma_m if psf_sigma_m > 0 else None,
                                method="auto")
         return np.asarray(image)
+
+    def adf1_expected_image(self):
+        """ADF1's signal per probe electron at each point of its scan, without noise.
+
+        In STEM mode the probe comes from the present lens and deflector values, so CL3 must focus it on
+        the specimen. The scan shifts the probe across a square field of side :attr:`ADF1_FIELD_M` (m),
+        centred on the optical axis, with ``x`` along the columns and ``y`` down the rows. Each electron that
+        the specimen stops counts as scattered into ADF1's annulus: the signal is ``1 - T`` averaged over
+        the probe, with ``T`` the specimen's intensity transmission. A feature at ``x`` on the specimen lies
+        where the scan puts the probe's centre on it, so a probe shifted by ``d`` shifts the image by ``-d``.
+
+        Returns
+        -------
+        numpy.ndarray
+            Read-only array of shape :attr:`ADF1_SHAPE`, between 0 and 1. Zero in vacuum.
+
+        Raises
+        ------
+        UnmodelledStateError
+            Outside STEM mode, for hidden optics without the whole column, or for a specimen that stops no
+            electrons (one without its own ``log_transmission``, such as a diffracting film).
+        """
+        import jax
+        import jax.numpy as jnp
+
+        from ..components import GaussianActionComponent
+        from ..components._base import _uses_default_log_transmission
+
+        if self.tem_stem == 0:
+            raise UnmodelledStateError(["ADF1 frames need STEM mode"])
+        if self.truth.whole_column is None:
+            raise UnmodelledStateError(["ADF1 frames need hidden optics with the whole column"])
+        specimen = self.specimen
+        if specimen is not None and (not isinstance(specimen, GaussianActionComponent)
+                                     or _uses_default_log_transmission(specimen)):
+            raise UnmodelledStateError([f"ADF1 sees only the electrons a specimen stops, and "
+                                        f"{type(specimen).__name__} stops none"])
+        setting = self.physical_setting(stem=True)
+        key = ("ADF1", setting, id(specimen), self.ray_sample_power)
+        # The cache keeps the specimen with its image. A new specimen can get the id of an old one.
+        if key in self._images and self._images[key][0] is specimen:
+            self._images.move_to_end(key)
+            return self._images[key][1]
+        if specimen is None:
+            image = np.zeros(self.ADF1_SHAPE)
+        else:
+            column, start, mean, covariance = self.truth.whole_column(dict(setting.console), setting.voltage_v)
+            rays = sample_rays(mean, covariance, z=start, voltage=setting.voltage_v,
+                               sample_power=self.ray_sample_power)
+            at, weights = _rays_at(rays, column, float(specimen.z))
+            # The probe: the rays that the apertures let through, at most ADF1_PROBE_RAYS of them.
+            passed = np.flatnonzero(weights > 1e-6 * weights.max())[: self.ADF1_PROBE_RAYS]
+            if passed.size == 0:
+                image = np.zeros(self.ADF1_SHAPE)
+            else:
+                probe = jnp.asarray(np.asarray(at.r_xy)[passed])
+                share = jnp.asarray(weights[passed] / weights[passed].sum())
+                rows, columns = self.ADF1_SHAPE
+                pitch = self.ADF1_FIELD_M / columns
+                xs = (jnp.arange(columns) - (columns - 1) / 2) * pitch
+                ys = (jnp.arange(rows) - (rows - 1) / 2) * pitch
+
+                def scan_row(y):
+                    """The signal along one row of the scan, at the scan's ``y`` (m)."""
+                    points = probe[None, :, :] + jnp.stack(
+                        [jnp.broadcast_to(xs[:, None], (columns, probe.shape[0])),
+                         jnp.full((columns, probe.shape[0]), y)], axis=-1)
+                    stopped = 1 - jnp.exp(2 * specimen.log_transmission(points))
+                    return stopped @ share
+
+                image = np.asarray(jax.lax.map(scan_row, ys))
+        image.setflags(write=False)
+        self._images[key] = (specimen, image)
+        if len(self._images) > 64:
+            self._images.popitem(last=False)
+        return image
+
+    def acquire_adf1(self):
+        """Record one ADF1 frame: Poisson noise on :attr:`ADF1_ELECTRONS_PER_PIXEL` probe electrons per point.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``uint16`` counts of shape :attr:`ADF1_SHAPE`, :attr:`ADF1_COUNTS_PER_ELECTRON` per electron
+            that reaches ADF1. Zero while the beam is blanked or ADF1 is retracted.
+        """
+        if self.beam_blank or not self.adf1_inserted:
+            return np.zeros(self.ADF1_SHAPE, np.uint16)
+        electrons = self.rng.poisson(self.adf1_expected_image() * self.ADF1_ELECTRONS_PER_PIXEL)
+        counts = np.rint(electrons * self.ADF1_COUNTS_PER_ELECTRON)
+        return np.clip(counts, 0, np.iinfo(np.uint16).max).astype(np.uint16)
 
     def acquire(self, camera=None):
         """Record one camera exposure with the current state and detector settings.
@@ -940,11 +1083,16 @@ class SimulatedMicroscope:
         binning = detector["binning"]
         shape, _, _ = model.geometry(binning)
         x, y, width, height = detector["area"]
+        if self.tem_stem != 0 and (self.truth.whole_column is None or not self.diffraction_table):
+            raise UnmodelledStateError(["camera frames in STEM mode need hidden optics with the whole column "
+                                        "and a DIFF table"])
         if self.beam_blank or self.blocked_by(camera) or self.screen == 0:
             expected = np.zeros(shape)
         else:
             incident = self.beam_current_a * detector["exposure_us"] * 1e-6 / elementary_charge
-            expected = self.expected_image(self.physical_setting(), binning, camera) * incident
+            # In STEM mode the scan rests, so the camera sees the probe's pattern at its present place.
+            setting = self.physical_setting(stem=True)
+            expected = self.expected_image(setting, binning, camera) * incident
         if self.ht_wobbler:                      # the next frame sees the other side of the wobble
             self.ht_wobble_sign = -self.ht_wobble_sign
         if self.a2_wobbler:

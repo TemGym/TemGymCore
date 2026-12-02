@@ -47,8 +47,8 @@ history keeps them.
   instrument. At the microscope the switch is `False`; nothing else changes.
 - A rehearsal (a run on the simulated NEOARM) runs on the CPU: put `JAX_PLATFORMS=cpu` in front
   of `python`, for example `JAX_PLATFORMS=cpu ../../../.venv/bin/python centre_beam.py`. JAX uses
-  every core it finds. On the 2026-11-22 machine `centre_beam.py` took seconds,
-  `shift_balance.py` under a minute and `tilt_balance.py` about 10 minutes. The fit of
+  every core it finds. On the 2026-12-01 machine `centre_beam.py` took seconds,
+  `tilt_balance.py` about 30 s and `shift_balance.py` under a minute. The fit of
   notebook 2 runs best on a GPU (about 5 minutes there).
 - The notebooks open in Jupyter with the kernel of `../../../.venv`; the `.ipynb` files hold the
   outputs of their last run, so they can be read without running them.
@@ -56,11 +56,10 @@ history keeps them.
   shows its shadow (rays), and `wave_beamlets=127` images it with one coherent Gaussian beam
   through the whole column (about 0.08 s a frame on the GPU after a first compilation of about
   9 s). `condenser_hole=4` selects the 10 um condenser aperture. Every hole limits the beam.
-  The aperture centring uses the 10 um hole, because with hole 1 its CL3 swing overfills the
-  SightX.
+  The aperture centring uses the 100 um hole (hole 1), as the guide does.
 - Each rehearsal from the command line starts a new simulated NEOARM, in the state of the
   console's MAG 40k row. Nothing carries over from one script to the next. At the microscope it
-  does. The simulated NEOARM's gun has drifted since its alignment. So `centre_aperture.py`,
+  does. The simulated NEOARM's gun has drifted since its alignment. So
   `record_lens_changes.py` and the gold ruler find no beam when they run alone. Rehearse them after
   `gun_alignment.py` on one simulated NEOARM, in one Python session, as `alignment.ipynb` does.
   `gun_alignment.py`, `condenser_stigmator.py`, the balance scripts and `centre_beam.py` run
@@ -91,22 +90,33 @@ with no model. Then the recording and the fit give a predictor of the microscope
    `design/alignment_guide.md`, shows what the step looks at, runs the step's script on one
    simulated NEOARM and checks the step's end point. It runs every step twice, as the guide
    advises. Steps without a script say why.
-2. **The scripts it runs**, the same files that run at the microscope, in this order:
-   - `gun_alignment.py`: GUN TILT (GunA2) turns until the anode wobbler leaves the beam still.
-     Then GUN SHIFT (GunA1) turns until spot size 5 to 1 hardly moves it (E27). It stops where the
-     aperture would cut the spot-5 beam. It runs first. On the simulated NEOARM the drifted gun
-     sends the beam past the small aperture hole.
-   - `centre_aperture.py`: the condenser aperture selected on the console, centred so that CL3
-     through the crossover does not move the beam (E21).
-   - `condenser_stigmator.py`: COND STIG (CLs) until the spot is round before and after the
-     condenser's crossover (E28). The objective stigmator waits with the objective lens.
-   - `tilt_balance.py` and `shift_balance.py`: the condenser pivot points (E10). The tilt balance
-     comes first, as in the guide. The shift balance works in DIFF and keeps the pattern in the
-     middle with the projector deflector PLA. Each script steps its balance along the measured
-     slope of the oscillation and halves the step after a step that does not help. So it makes no
-     assumption about how the balance acts (E29).
-   - `ht_centre.py`: the condenser alignment tilt (CLA2) with the HT wobbler, on a specimen with
-     features in focus (E24). It stops where CLA2 cannot lower the oscillation and reports the rest.
+2. **The scripts it runs**, the same files that run at the microscope, in this order. Each sets
+   its setting the same way (`align_setting` in `microscope_functions.py`): a test change shows
+   the error, a first step of 1 DAC unit doubles until the response changes clearly, a 3 x 3 grid
+   of the setting and a fit give the setting where the response is zero, and a finer grid follows
+   until what is left lies within 3 noise widths and half a unit. The scales and the fitted matrix
+   go to `scripts/output/alignment_calibration.json`; with it, later runs take one to three
+   measurements instead of a grid. The guide adjusts each setting by hand instead.
+   - `gun_alignment.py`: GunA2 where the anode wobbler leaves the beam in place, GunA1 where spot
+     size 1 leaves the beam where spot size 5 put it (E27).
+   - `spot_alignment.py`: SpotA at each spot size, so that the converged beam lies where spot size
+     3 puts it (E41).
+   - `centre_aperture.py`: Apt3 where CL3 through the crossover leaves the beam in place (E21).
+     Every Apt3 value is reached from 50 units below, for the drive's backlash.
+   - `condenser_stigmator.py`: CLs where the spot below the crossover is round (E28).
+   - `tilt_balance.py`: TiltBal where a CLA2 wobble leaves the beam in place, the part in
+     proportion to the wobble (E10, E29).
+   - `shift_balance.py`: ShiftBal where a CLA1 wobble moves the beam the same at OLf 16000 above
+     and below its value, at X50k. A pure shift does not depend on the focus, a tilt does. The
+     guide works in DIFF, where DIFF FOCUS moves the spot too and the two cannot be told apart.
+   - `diff_focus.py`: the DIFF FOCUS knob where a CLA1 wobble leaves the transmitted beam in place
+     in DIFF at 80 cm, the guide's own test. It runs after `shift_balance.py`, so only DIFF FOCUS
+     is left to move the spot. jemwrap turns the knob as the console does (`eos.diff_focus_steps`,
+     PyJEM's `EOS3.SetDiffFocus`), and the script keeps the steps it turned.
+   - `ht_centre.py`: CLA2 where the HT wobbler oscillates the image least, on a specimen with
+     features in focus (E24).
+   - `align_all.py`: every script above in this order, repeated until a pass changes no setting by
+     more than its noise (E37, E38, E39). It prints two lines a step and the time of each.
 
 ### Part 2: the predictor
 
@@ -157,11 +167,8 @@ with no model. Then the recording and the fit give a predictor of the microscope
   The script changes only PLA and CLA2. The notebook shows the script, runs it, and checks it. A
   console at its end shows the SightX, the DAC values and a TemGym view of CLA2's tilt.
 - `microscope_functions.py`: the functions that more than one script needs. They find the beam
-  and its shape, centre it, find a lost beam, wobble a deflector and set a balance. Each named step
-  (`find_pivot_point`, `find_aperture_centre`, and `find_gun_tilt` in the gun script) calls
-  `remove_misalignment`. It changes a setting (a balance, GUN TILT, the aperture, COND STIG) until
-  the misalignment the step measures is smallest. They also bring a lens from below and measure a
-  shift of features.
+  and its shape, centre it, find a lost beam, wobble a deflector, bring a lens from below and
+  measure a shift of features. `align_setting` is the shared method of every alignment script.
 
 ## At the NEOARM for the first time
 
@@ -191,17 +198,16 @@ What may differ at the real NEOARM:
   off, and the simulated NEOARM is built so. `record_balance_law.py` measures it. Then
   `checks/balance_law.ipynb`, with `MEASURED` set to the recording's folder, names the closest
   version.
-- The balance scripts stop at each magnification or camera length below an oscillation of 3 px, a
-  third of the 10 px limit. With more noise at the real SightX than the simulator's 0.1 px, they may
-  try more steps before they stop.
+- The balance scripts fit a flat surface over the 3 x 3 grid, or a curved one when the flat one
+  misses the points by more than 3 times the noise. A balance law more curved than a quadratic
+  leaves a few px. The scripts print what is left in proportion to the wobble and with its cube.
+  No balance removes the part with the cube (the lenses' spherical aberration).
 - The change of spot size changes CL1 and SPOT ALIGN with the gun. On the simulated NEOARM it moves
   the beam about 76 px at X25k even with the right gun. GUN SHIFT then ends about 400 units from the
   right value, where spot size 5 to 1 moves the beam under 1 px (E27 asks for 10).
-- `shift_balance.py` keeps the console's DIFF FOCUS (IL1). On the simulated NEOARM the diffraction
-  focus lies about 700 to 850 units above the table's IL1. There the shift wobbler's minimum lies
-  about 4000 units of ShiftBal from the right value. A shift wobble cannot find the focus: IL1 and
-  ShiftBal both move the plane that the wobble checks, so one makes up for the other. A parallel
-  beam with sharp gold rings, as for `calibrate_cla2_tilt.py`, gives the focus.
+- `shift_balance.py` sees a tilt only through the defocus, about 100 times more weakly than the
+  guide's test in DIFF. On the simulated NEOARM it ends within 50 units of the right ShiftBal, which
+  moves IL1's answer in `diff_focus.py` by a few units.
 - The objective stigmator's error also stretches the converged spot. `condenser_stigmator.py`
   then makes up for it with CLs. Run it after the objective stigmator has been set.
 
@@ -209,13 +215,24 @@ What may differ at the real NEOARM:
   frame. A real one oscillates continuously, so a frame catches some point of the oscillation, or a
   blur of it. `ht_centre.py` measures the spread of the features' positions over six frames. Check
   by eye that the oscillation it reports matches what the screen shows.
-- The wobble amplitudes of the balance scripts (`WOBBLE_DAC`) were chosen on the simulator. A
-  balance whose wobble moves the beam less than 0.5 px is left as it is, and E10 then passes.
-  If the real wobble is too small to see, raise `WOBBLE_DAC` before trusting that pass.
+- A saved calibration belongs to one microscope in one state. After a service, a new gun tip or a
+  changed aperture, delete `scripts/output/alignment_calibration.json`, and the next run measures
+  the grids again. A step whose saved calibration misses its limit measures a new grid by itself.
+- Each alignment doubles its first step from 1 DAC unit until its response changes clearly, up to
+  a cap per script. A step that takes the beam off the SightX goes back and halves. A cap reached
+  without a clear change stops the script with a message that names the setting.
+- How far one step of the DIFF FOCUS knob changes IL1, and whether the console keeps one value per
+  camera length, are not known at the NEOARM. `diff_focus.py` measures the first by turning the
+  knob 10 steps and reading IL1. The simulated knob changes IL1 by 4 units a step, at every
+  camera length.
 - The scripts that converge a spot in DIFF (`shift_balance.py`, the gold ruler) do not limit the
   dose on the SightX. Check the exposure first.
-- `centre_aperture.py` assumes that CL3 at X8000 puts the beam near its crossover, and it waits
-  0.2 s after each aperture move. The aperture motor may need longer.
+- `centre_aperture.py` raises CL3 through 3000 units each side of the crossover at X50k, and it
+  waits 0.2 s after each Apt3 change. The aperture motor may need longer. The size of one Apt3
+  unit on the NEOARM is not known: the first trial step is 1 unit.
+- Gun shift and spot alignment both watch where the beam lies as the spot size changes. With a
+  SpotA kept per spot size they partly make up for each other; `align_all.py` repeats until both
+  settle. The simulated console keeps SpotA per spot size since 2026-12-01.
 - The beam-shift and beam-tilt ranges of CLA1 and CLA2 are assumptions (about 50 um and 53 mrad
   over half the range). The real recording of 2026-11-10 agrees for CLA1.
 - In DIFF at the shortest camera lengths the recording kicks CLA2 by up to 20000 units, about
@@ -301,6 +318,4 @@ alignment, its gun has drifted, and its condenser and objective lenses are astig
   Predictions in MAG with OLf 9000 units off rest on the held CL1 position and objective focal
   length to about 2 px. The recording cannot reach them, because in MAG the beam leaves the
   SightX from 3000 to 6000 units off.
-- `find_lost_beam` (in `microscope_functions.py`) has no caller yet. It is the routine for a beam
-  lost off the SightX.
 - Nothing here has run on the real NEOARM yet.

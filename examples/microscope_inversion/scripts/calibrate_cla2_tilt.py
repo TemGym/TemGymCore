@@ -12,9 +12,9 @@ The script:
 4. fits the tilt per DAC unit, and saves it with its inverse to cla2_tilt.json.
 
 In DIFF a tilt at the specimen moves the whole pattern on the SightX, and a beam shift does not.
-The guide has no step for this, so the procedure is ours. With TiltBal 600 units off, the result
-is off by up to a half on the simulated NEOARM. At the microscope the script changes PLA and CLA2
-only, and sets both back at the end, also after an error or Ctrl-C. It saves its result to
+The guide has no step for this, so these steps are ours. With TiltBal 600 units off, the tilt per
+DAC unit is off by up to a half on the simulated NEOARM. At the microscope the script changes PLA
+and CLA2 only, and sets both back at the end, also after an error or Ctrl-C. It saves its result to
 output/calibrate_cla2_tilt/<time>/.
 
 Rehearsal on the simulated NEOARM, from scripts/: JAX_PLATFORMS=cpu python calibrate_cla2_tilt.py

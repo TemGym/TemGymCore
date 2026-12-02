@@ -37,6 +37,11 @@ OWN_RULES = [
     ("bare-move", "look", re.compile(
         r"\bmov(e|es|ed|ing)\b(?!.{0,40}(\bon the\b|\bpx\b|\bby\b|\bto\b|\d\s*(um|nm|mrad)))",
         re.I)),
+    # A label for a step of the code, which the reader at the microscope has not seen: "the
+    # check", "the measurement", "the new tilts". Say which setting goes where instead.
+    ("step-label", "look", re.compile(
+        r"\b(the|each)\s+(checks?|tests?|measurements?|preparation|procedure|routine|results?|"
+        r"new\s+\w+s)\b", re.I)),
     # An argument's name used as a noun in a sentence: "a wobble of ``wobbled``".
     ("argument-as-noun", "look", re.compile(r"\b(a|an|the)\s+\w+\s+of\s+``\w+``")),
     # The rules below come from Clark, Martin and Mahowald (2026), "Why is AI-generated language

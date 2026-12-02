@@ -21,6 +21,7 @@ documented where it is implemented and in this package's ``README.md``.
 import contextlib
 import functools
 import enum
+import struct
 import sys
 import types
 
@@ -338,6 +339,11 @@ class EOS3(_Accessor):
         """Select the previous row, if any."""
         rows, attribute = self._rows()
         self.SetSelector(max(getattr(self._scope, attribute) - 1, 0))
+
+    def SetDiffFocus(self, steps):
+        """Turn the DIFF FOCUS knob by ``steps``, as the console's knob does; IL1 follows in DIFF."""
+        self._scope.diff_focus_steps += int(steps)
+        self._scope.reload_tables()
 
     def GetSpotSize(self):
         """Return the spot-size index (0-7)."""
@@ -665,6 +671,93 @@ class Detector:
         return bool(self._state["inserted"])
 
 
+def _tiff_bytes(frame):
+    """Return ``frame`` (2D, 16-bit) as an uncompressed little-endian grayscale TIFF file."""
+    rows, columns = frame.shape
+    pixels = np.ascontiguousarray(frame, dtype="<u2").tobytes()
+    # Baseline TIFF 6.0: the header, one directory of nine entries, then the pixels in one strip.
+    # Each entry is (tag, type, value). Type 3 is a 16-bit SHORT and type 4 a 32-bit LONG.
+    entries = 9
+    pixels_at = 8 + 2 + 12 * entries + 4
+    directory = [
+        (256, 4, columns), (257, 4, rows), (258, 3, 16), (259, 3, 1), (262, 3, 1),
+        (273, 4, pixels_at), (277, 3, 1), (278, 4, rows), (279, 4, len(pixels)),
+    ]
+    packed = b"".join(
+        struct.pack("<HHIHH", tag, kind, 1, value, 0) if kind == 3
+        else struct.pack("<HHII", tag, kind, 1, value)
+        for tag, kind, value in directory
+    )
+    return b"II*\x00" + struct.pack("<I", 8) + struct.pack("<H", entries) + packed + bytes(4) + pixels
+
+
+class ADF1Detector:
+    """PyJEM ``detector.Detector("ADF1")``: the annular dark-field detector of the STEM scan.
+
+    A snapshot stops ADF1's live scan, as on the NEOARM. A second snapshot needs ``livestart`` first, an
+    assumption from the NEOARM usage notes ("snapshot raw data only seems to work once").
+    """
+
+    _scope = None
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        raise NotEmulatedError(f"PyJEM detector.Detector('ADF1').{name} is not emulated by the simulated microscope.")
+
+    def get_detectorsetting(self):
+        """Return the settings dictionary (PyJEM keys) that a script reads."""
+        rows, columns = self._scope.ADF1_SHAPE
+        return {
+            "LiveStatus": "LiveStarted" if self._scope.adf1_live else "LiveStopped",
+            "CanBinning": False,
+            "GainIndex": 0,
+            "OffsetIndex": 0,
+            "ScanRotation": 0.0,
+            "OutputImageInformation": {"DataBits": 16, "EffectBits": 16,
+                                       "ImageSize": {"Width": columns, "Height": rows}},
+        }
+
+    def snapshot_rawdata(self):
+        """Take one frame, stop the live scan, and return the frame's little-endian 16-bit bytes."""
+        if not self._scope.adf1_live:
+            raise RuntimeError("ADF1's live scan is stopped: call livestart() before the next snapshot.")
+        frame = self._scope.acquire_adf1()
+        self._scope.adf1_live = False
+        return frame.astype("<u2").tobytes()
+
+    def snapshot(self, extension):
+        """Take one frame, stop the live scan, and return the frame as a 16-bit TIFF file.
+
+        Only the extension "tif" gives an image. PyJEM returns None for any other, as on the NEOARM.
+        """
+        if not self._scope.adf1_live:
+            raise RuntimeError("ADF1's live scan is stopped: call livestart() before the next snapshot.")
+        frame = self._scope.acquire_adf1()
+        self._scope.adf1_live = False
+        return _tiff_bytes(frame) if extension == "tif" else None
+
+    def livestart(self):
+        """Start the live scan again."""
+        self._scope.adf1_live = True
+        return {"status": "OK"}
+
+    def livestop(self):
+        """Stop the live scan."""
+        self._scope.adf1_live = False
+        return {"status": "OK"}
+
+    def insert(self):
+        """Put ADF1 into the beam's path. The simulated detector moves at once."""
+        self._scope.adf1_inserted = True
+        return {"status": "OK"}
+
+    def retract(self):
+        """Take ADF1 out of the beam's path. Its frames are then dark."""
+        self._scope.adf1_inserted = False
+        return {"status": "OK"}
+
+
 class Detector3(_Accessor):
     """PyJEM ``TEM3.Detector3``: the screen, which decides which camera the beam reaches.
 
@@ -728,7 +821,14 @@ def pyjem_interface(scope):
     tem3.SetRecvTimeout = lambda milliseconds: None
     tem3.exception, tem3.TEMError = exception, TEMError
     det = types.ModuleType("PyJEM.detector", "Virtual-microscope emulation of PyJEM.detector (PyJEM 1.4).")
-    det.Detector = type("Detector", (Detector,), {"_scope": scope, "__doc__": Detector.__doc__})
+    camera = type("Detector", (Detector,), {"_scope": scope, "__doc__": Detector.__doc__})
+    adf1 = type("ADF1Detector", (ADF1Detector,), {"_scope": scope, "__doc__": ADF1Detector.__doc__})
+
+    def detector(name):
+        """PyJEM's ``detector.Detector(name)``: ADF1, or one of the cameras."""
+        return adf1() if name == "ADF1" else camera(name)
+
+    det.Detector = detector
     det.get_attached_detector = lambda: list(scope.camera_models)
     det.check_connection = lambda timeout=3.0: True
     det.set_ip = lambda address: None

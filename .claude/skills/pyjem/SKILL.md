@@ -56,6 +56,9 @@ that a script must not change, and sets the start values back. The principal dec
    what changes and to which value. A person at the console can follow the script.
 8. **Save the raw data.** Save each frame and the lens and deflector values that the
    microscope had for that frame. Analysis is a different script or notebook.
+   Save it in the script's own folder, `Path(__file__).parent / "output" / <script name> /
+   <date_time>`, never above it. The folder is then the same on the microscope PC and here. A
+   script, console or notebook that reads another script's results looks in the same place.
 9. **Wait where the microscope needs time.** jemwrap spaces the calls, so a script has no
    pause between calls. A script waits only where the column needs time to settle, with a
    named constant and a visible `time.sleep`:
@@ -95,10 +98,13 @@ that a script must not change, and sets the start values back. The principal dec
     guide starts at 200K. It took 2450 frames where 108 do.
 12. **Do what an operator does, in the operator's words.** A function is named after the
     guide's step or the operator's action: `find_pivot_point`, `find_gun_tilt`,
-    `find_aperture_centre`, `centre_beam`, `oscillation`. Shared machinery is named after its
+    `sweep_through_crossover`, `centre_beam`, `oscillation`. Shared machinery is named after its
     result: `remove_misalignment`, `change_setting_keeping_beam_centred`. Use the guide's verbs
     (adjust, minimise, centre) and its nouns (setting, misalignment), not vague ones such as turn,
-    knob or watched. An operator changes a balance a little at a time and
+    knob or watched. Where an operator's steering needs a scale that the script cannot know
+    (how far one unit of TiltBal raises the pivot point), the script sets a grid of values, fits and
+    solves instead, as `find_pivot_point` does, and its docstring says so.
+    An operator changes a balance a little at a time and
     follows the beam with BEAM SHIFT, so a script does too. When the beam leaves the SightX, an
     operator looks for it in widening circles (`find_lost_beam`) or makes the wobble smaller. A
     script does the same before it gives up.

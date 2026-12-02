@@ -304,6 +304,11 @@ def _through_principal_planes(
     These lines do not meet at the centre plane, so a plot of them jumps there. The line in goes
     on to the first principal plane and the line out back to the second. There they meet, so the
     drawn ray is continuous. The bundle uses the planes of its mean voltage.
+
+    In a thick magnetic lens the second plane often lies before the first. A ray drawn to the
+    two planes would then run back along the axis. So both lines go to the midpoint of the two
+    planes. The two lines then end at one z, apart by the distance between them, and the plot
+    breaks the drawn ray there for that short gap.
     """
     steps = list(steps)
     first = 1 if include_input_rays else 0
@@ -311,7 +316,10 @@ def _through_principal_planes(
     for i, c in enumerate(components):
         if not isinstance(c, (PolePieceLens, GlaserLens)):
             continue
-        for k, plane_z in zip((first + 2 * i, first + 2 * i + 1), c.principal_planes(mean_voltage)):
+        planes = [float(plane_z) for plane_z in c.principal_planes(mean_voltage)]
+        if planes[1] < planes[0]:
+            planes = [0.5 * (planes[0] + planes[1])] * 2
+        for k, plane_z in zip((first + 2 * i, first + 2 * i + 1), planes):
             ray = steps[k]
             run = float(plane_z) - float(c.z)
             steps[k] = ray.derive(x=ray.x + ray.dx * run, y=ray.y + ray.dy * run, z=ray.z + run)
@@ -684,9 +692,14 @@ def plot_model(
                     fill=False, zorder=-1, edgecolor="k",
                 )
             )
+            planes = []
             if isinstance(c, (PolePieceLens, GlaserLens)):
-                # The principal planes, between which the rays run parallel to the axis.
-                for plane_z in c.principal_planes(float(np.mean(np.asarray(_voltage)))):
+                mean_voltage = float(np.mean(np.asarray(_voltage)))
+                planes = [float(z) for z in c.principal_planes(mean_voltage)]
+            if planes and planes[1] >= planes[0]:
+                # The principal planes, where the drawn ray meets the lens. Crossed planes are not
+                # drawn, because the ray goes to their midpoint (_through_principal_planes).
+                for plane_z in planes:
                     ax.plot(
                         [left_x, right_x], [float(plane_z)] * 2, color="grey",
                         linestyle="--", linewidth=0.8, zorder=998,

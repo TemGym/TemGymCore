@@ -7,12 +7,27 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The simulated microscope has ADF1 frames in STEM mode, for hidden optics of the whole console.
+  `SimulatedMicroscope.adf1_expected_image` scans the probe, the beam at the specimen from the
+  present lens and deflector values, over a square field of 2 um on 512 x 512 points. The signal is
+  the fraction of the probe that the specimen stops. `acquire_adf1` adds Poisson noise, and the
+  simulated PyJEM's `detector.Detector("ADF1")` gives `get_detectorsetting`, `snapshot_rawdata`,
+  `snapshot("tif")`, `livestart` and `livestop`. A snapshot stops the live scan, as on the NEOARM.
+  `physical_setting(stem=True)` accepts STEM mode for that probe. In STEM mode the projector
+  lenses take the DIFF row of the selected camera length, and a camera frame shows the probe's
+  diffraction pattern at its present place. Such a frame needs the whole column and a DIFF table.
 - `PolePieceLens.principal_planes(voltage)` and `GlaserLens.principal_planes(voltage)` give the
   positions of a thick lens's two principal planes, from its transfer matrix. For a strong lens
   the second plane can lie before the first.
 - The legacy plot (`plot_model`, `plot_model_plotly`) and `trace_ray_paths` draw a ray through a
   `PolePieceLens` or `GlaserLens` to its first principal plane and on from its second, so the ray
   no longer jumps at the lens's centre plane. `plot_model` marks the two planes as dashed lines.
+  Where a lens's planes cross, so that the second lies before the first, the ray is drawn to
+  their midpoint instead. It no longer runs back along the axis. The plot breaks the ray for a short
+  gap there, where the line in and the line out end apart.
+  The planes of a pole-piece or Glaser lens cross at most excitations, and for a lens with the
+  same field on both sides the midpoint is the centre plane. `plot_model` draws no dashed lines
+  for crossed planes.
 - `ABCDTransfer` takes an optional `length` (metres, default 0). The map then spans a region of
   the column: a ray at the entrance `z` leaves at `z + length`. The legacy plot draws such a
   region as a box. A long transfer block, such as a corrector that is off (free space) or that
