@@ -96,16 +96,22 @@ with no model. Then the recording and the fit give a predictor of the microscope
    of the setting and a fit give the setting where the response is zero, and a finer grid follows
    until what is left lies within 3 noise widths and half a unit. The scales and the fitted matrix
    go to `scripts/output/alignment_calibration.json`; with it, later runs take one to three
-   measurements instead of a grid. The guide adjusts each setting by hand instead.
+   measurements instead of a grid. `tilt_balance.py` and `centre_aperture.py` use `align`, a
+   shorter form of the same method: they perturb a second setting (CLA2, or CL3 through the
+   crossover) on a grid, fit how far the beam shifts per unit of it, and set their own setting
+   where that shift is zero. Their calibration keeps the perturbation, the steps and the fitted
+   slopes, so later runs jump with one to three measurements, as `align_setting` does. The guide
+   adjusts each setting by hand instead.
    - `gun_alignment.py`: GunA2 where the anode wobbler leaves the beam in place, GunA1 where spot
      size 1 leaves the beam where spot size 5 put it (E27).
    - `spot_alignment.py`: SpotA at each spot size, so that the converged beam lies where spot size
      3 puts it (E41).
-   - `centre_aperture.py`: Apt3 where CL3 through the crossover leaves the beam in place (E21).
+   - `centre_aperture.py`: Apt3 where CL3 through the crossover leaves the beam in place (E21),
+     with `align`.
      Every Apt3 value is reached from 50 units below, for the drive's backlash.
    - `condenser_stigmator.py`: CLs where the spot below the crossover is round (E28).
-   - `tilt_balance.py`: TiltBal where a CLA2 wobble leaves the beam in place, the part in
-     proportion to the wobble (E10, E29).
+   - `tilt_balance.py`: TiltBal where perturbing CLA2 leaves the beam in place, with `align`
+     (E10, E29).
    - `shift_balance.py`: ShiftBal where a CLA1 wobble moves the beam the same at OLf 16000 above
      and below its value, at X50k. A pure shift does not depend on the focus, a tilt does. The
      guide works in DIFF, where DIFF FOCUS moves the spot too and the two cannot be told apart.
@@ -168,7 +174,8 @@ with no model. Then the recording and the fit give a predictor of the microscope
   console at its end shows the SightX, the DAC values and a TemGym view of CLA2's tilt.
 - `microscope_functions.py`: the functions that more than one script needs. They find the beam
   and its shape, centre it, find a lost beam, wobble a deflector, bring a lens from below and
-  measure a shift of features. `align_setting` is the shared method of every alignment script.
+  measure a shift of features. `align_setting` is the shared method of the alignment scripts, and
+  `align` its shorter form for a setting tested by perturbing a second one.
 
 ## At the NEOARM for the first time
 
@@ -227,9 +234,9 @@ What may differ at the real NEOARM:
   camera length.
 - The scripts that converge a spot in DIFF (`shift_balance.py`, the gold ruler) do not limit the
   dose on the SightX. Check the exposure first.
-- `centre_aperture.py` raises CL3 through 3000 units each side of the crossover at X50k, and it
-  waits 0.2 s after each Apt3 change. The aperture motor may need longer. The size of one Apt3
-  unit on the NEOARM is not known: the first trial step is 1 unit.
+- `centre_aperture.py` perturbs CL3 each side of the crossover at X50k, doubling from 1 unit until
+  the beam shifts 40 px, and it waits 0.2 s after each Apt3 change. The aperture motor may need
+  longer. The size of one Apt3 unit on the NEOARM is not known: the first trial step is 1 unit.
 - Gun shift and spot alignment both watch where the beam lies as the spot size changes. With a
   SpotA kept per spot size they partly make up for each other; `align_all.py` repeats until both
   settle. The simulated console keeps SpotA per spot size since 2026-12-01.
