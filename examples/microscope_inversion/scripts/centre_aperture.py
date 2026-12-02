@@ -56,6 +56,9 @@ monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10
 MAG = 0
 X50K_SELECTOR = 14
 
+APT3_APPROACH_DAC = 50
+LARGEST_APT3 = 4095
+
 SETTLE_S = 0.0 if SIMULATED else 0.2
 SETTLE_SELECTOR_S = 0.0 if SIMULATED else 1.0
 SETTLE_MODE_S = 0.0 if SIMULATED else 2.0
@@ -86,10 +89,10 @@ try:
     converge_beam(monitor, cl3, SETTLE_S)
     centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
 
-    _, calibration = align(
-        monitor, "apertures.position", perturbing="lens.CL3",
+    calibration = align(
+        monitor, "apertures.position", perturbing="lens.CL3", settle_s=SETTLE_S,
         calibration=load_calibration(calibrations, f"Apt3, aperture {aperture}"),
-        settle_s=SETTLE_S,
+        approach_dac=APT3_APPROACH_DAC, largest_value=LARGEST_APT3, name="Apt3",
     )
     save_calibration(calibrations, f"Apt3, aperture {aperture}", calibration)
 

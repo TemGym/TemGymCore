@@ -114,9 +114,10 @@ See `stakeholders.md`.
   - `[answered]` Spot alignment: SPOT ALIGN is set so that the beam stays in place on the SightX
     when the spot size changes.
   - `[answered]` The combined routine runs the steps in the guide's order, then repeats the whole
-    chain until no setting changes by more than its measured noise.
-  - `[answered]` Precise, "for now": each step ends where what is left lies within 3 times the
-    noise of the beam's centre on the SightX.
+    chain until no setting changes by enough to move its response by the limit below.
+  - `[answered]` Precise, "for now": each step ends where what is left lies within 3 px on the
+    SightX (the principal, 2026-12-02: "a 2 to 3 px limit or 5 px, 1 is very precise"; first it
+    was 3 times the noise of the beam's centre). The condenser stigmator's ellipticity has 0.05.
   - `[answered]` Time: "It should take only a couple of minutes." The number is in 2.6.
   - `[answered]` Words: the guide's and the JEOL console's names (TILT BALANCE, SPOT ALIGN, Apt3).
   - `[answered]` Time: one pass of the whole chain takes at most 5 minutes on a calibrated

@@ -2,8 +2,8 @@
 
 Each script sets its own setting with a 3 x 3 grid and a fit, or with the saved calibration
 (`output/alignment_calibration.json`). Every line the scripts print goes to a log in `output/`.
-The console shows two lines a step. The chain settles when a pass changes no setting by more
-than its noise. A script that stops with an error stops the chain. That script has set its own
+The console shows two lines a step. The chain settles when a pass changes no setting by enough
+to move its response by the good-enough limit (3 px, GOOD_ENOUGH_PX). A script that stops with an error stops the chain. That script has set its own
 values back, and the scripts before it keep theirs.
 
 The objective stigmator and image focus are not in the chain. The HT centre needs a specimen with
@@ -59,7 +59,6 @@ SETTINGS = {
     "ShiftBal": "deflectors.ShiftBal",
 }
 MAX_PASSES = 3
-NOISE_WIDTHS = 3
 
 
 SCRIPTS = Path(__file__).parent
@@ -76,7 +75,7 @@ def read_settings():
 
 
 def find_unsettled_settings(before, after):
-    """Return the settings whose change moves their response by more than NOISE_WIDTHS noises."""
+    """Return the settings whose change moves their response by more than the good-enough limit."""
     aperture = read_value(monitor, "apertures.selected")
     names = []
     for name in SETTINGS:
@@ -84,7 +83,7 @@ def find_unsettled_settings(before, after):
         calibration = load_calibration(find_calibration_file(SIMULATED), saved_name)
         response_per_dac = np.array(calibration["response_per_dac"])
         response_change = np.linalg.norm(response_per_dac @ (after[name] - before[name]))
-        if response_change > NOISE_WIDTHS * calibration["noise"] * np.sqrt(2):
+        if response_change > calibration["good_enough"]:
             names.append(name)
     return names
 

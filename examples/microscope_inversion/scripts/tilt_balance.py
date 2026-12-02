@@ -79,10 +79,10 @@ try:
         )
         centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
 
-    _, calibration = align(
-        monitor, "deflectors.TiltBal", perturbing="deflectors.CLA2",
+    calibration = align(
+        monitor, "deflectors.TiltBal", perturbing="deflectors.CLA2", settle_s=SETTLE_S,
         calibration=load_calibration(find_calibration_file(SIMULATED), "TiltBal"),
-        centre_with="CLA1", settle_s=SETTLE_S,
+        centre_with="CLA1",
     )
     save_calibration(find_calibration_file(SIMULATED), "TiltBal", calibration)
 

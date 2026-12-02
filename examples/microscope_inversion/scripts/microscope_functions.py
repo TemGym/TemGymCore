@@ -142,6 +142,11 @@ MAX_GRIDS = 8
 NOISE_WIDTHS = 3
 CALIBRATED_STEPS = 3
 SMALLEST_NOISE = 1e-3
+GOOD_ENOUGH_PX = 3
+CLEAR_CHANGE_PX = 20
+FIRST_STEP_DAC = 1
+LARGEST_STEP_FRACTION = 4
+MAX_PERTURBATION_DAC = 16384
 
 
 def set_and_wait(monitor, setting, value, settle_s):
@@ -344,14 +349,6 @@ def split_what_is_left(left, response_per_dac):
     return changeable, left - changeable
 
 
-def find_limit_of_what_is_left(noise, response_per_dac):
-    """Return what may be left: NOISE_WIDTHS noise widths, plus half a DAC unit's change.
-
-    The part a setting of x and y can change has two numbers, so its noise is noise * sqrt(2).
-    """
-    return NOISE_WIDTHS * noise * np.sqrt(2) + 0.5 * np.linalg.norm(response_per_dac, 2)
-
-
 def print_value_and_what_is_left(name, value, changeable, unchangeable, limit, noise):
     """Print the value set and what is left of the response, against its limit."""
     verdict = "within" if np.linalg.norm(changeable) < limit else "beyond"
@@ -369,13 +366,13 @@ def find_calibration_file(simulated):
 
 def align_setting(
     monitor, setting, measure, *, first_dac, largest_dac, clear_change, settle_s,
-    centring=None, centring_trial_dac=CENTRING_TRIAL_DAC, approach_dac=0, largest_value=65535,
-    smallest=False, calibration=None, name=None,
+    good_enough=None, centring=None, centring_trial_dac=CENTRING_TRIAL_DAC, approach_dac=0,
+    largest_value=65535, smallest=False, calibration=None, name=None,
 ):
-    """Set a value of x and y, such as deflectors.TiltBal, where measure() is zero.
+    """Set a value of x and y, such as deflectors.TiltBal, where measure() is below good_enough.
 
-    With smallest, measure() gives one number to make smallest. calibration is a dict of a saved
-    step and matrix: with it, up to CALIBRATED_STEPS measurements replace the grid.
+    The first step doubles until measure() changes by clear_change. With smallest, measure() gives
+    one number to make smallest. A saved calibration replaces the grid.
     """
     name = name or setting.split(".")[-1]
     response = centre_beam(monitor, centring, centring_trial_dac, settle_s) if centring else None
@@ -405,10 +402,10 @@ def align_setting(
             if np.isnan(left).any():
                 break
             changeable, unchangeable = split_what_is_left(left, matrix)
-            limit = find_limit_of_what_is_left(noise, matrix)
-            if np.linalg.norm(changeable) < limit:
+            if np.linalg.norm(changeable) < good_enough:
                 print(f"{name}: from the saved calibration")
-                print_value_and_what_is_left(name, target, changeable, unchangeable, limit, noise)
+                print_value_and_what_is_left(
+                    name, target, changeable, unchangeable, good_enough, noise)
                 return changeable, calibration
         print(f"{name}: the saved calibration misses, a new grid follows")
         set_setting(start, calibration["steps_dac"])
@@ -441,8 +438,7 @@ def align_setting(
         noise = max(noise, misfit)
         response_per_dac = coefficients[1:3].T / fitted_steps_dac
         changeable, unchangeable = split_what_is_left(left, response_per_dac)
-        limit = find_limit_of_what_is_left(noise, response_per_dac)
-        if np.linalg.norm(changeable) < limit:
+        if np.linalg.norm(changeable) < good_enough:
             break
         steps_dac = np.maximum(steps_dac // 2, 1)
     else:
@@ -455,41 +451,20 @@ def align_setting(
     if smallest:
         print(f"{name} now {tuple(int(v) for v in target)}: {left[0]:.3g} at its smallest")
         return left, None
-    print_value_and_what_is_left(name, target, changeable, unchangeable, limit, noise)
+    print_value_and_what_is_left(name, target, changeable, unchangeable, good_enough, noise)
     calibration = {
         "steps_dac": [int(v) for v in fitted_steps_dac],
         "response_per_dac": response_per_dac.tolist(),
         "noise": float(noise),
+        "good_enough": good_enough,
     }
     return changeable, calibration
 
 
-CLEAR_CHANGE_NOISE_WIDTHS = 10
-APPROACH_FROM_BELOW_DAC = {"lens": 2000, "apertures": 50}
-MAX_CONTROL_VALUE = {"apertures.position": 4095}
-CONSOLE_NAMES = {"apertures.position": "Apt3"}
-
-
-def set_control(monitor, control, value, step_dac, centre_with, centre_response, settle_s):
-    """Set a control, such as TiltBal, in steps of at most step_dac DAC units.
-
-    Lenses and apertures come from below. With centre_with, such as CLA1, the beam is centred.
-    """
-    set_keeping_beam_centred(
-        monitor, control, value, step_dac, centre_with, centre_response, settle_s,
-        APPROACH_FROM_BELOW_DAC.get(control.split(".")[0], 0),
-        MAX_CONTROL_VALUE.get(control, 65535),
-    )
-
-
 def set_perturbed(monitor, perturbing, value, settle_s):
-    """Set the perturbed control, such as CLA2, CL3 or the spot size. A lens comes from below."""
+    """Set the perturbed control, such as CLA2 or CL3. A lens comes from below."""
     if perturbing.startswith("lens."):
         set_lens_from_below(monitor, perturbing.split(".")[1], int(value), settle_s)
-    elif np.size(value) == 1:
-        print(f"{perturbing.split('.')[-1]} -> {int(value)}")
-        set_value(monitor, perturbing, int(value))
-        time.sleep(settle_s)
     else:
         set_and_wait(monitor, perturbing, value, settle_s)
 
@@ -518,11 +493,12 @@ def measure_beam_shift_per_unit(monitor, perturbing, values, settle_s):
 
 
 def find_perturbation(monitor, perturbing, settle_s):
-    """Double a grid of a control, such as CLA2, from 1 DAC unit until the beam shifts
-    LARGEST_WOBBLE_OFFSET_PX on the SightX across it. Return the grid, from the present value.
+    """Double a grid of a control, such as CLA2, from 1 DAC unit until its edge puts the beam
+    LARGEST_WOBBLE_OFFSET_PX from rest on the SightX. Return the grid, from the present value.
     """
     at_rest = np.array(read_value(monitor, perturbing), dtype=int)
     grid = GRID_STEPS if at_rest.size == 2 else np.array([-1, 0, 1])
+    largest_dac = min(MAX_PERTURBATION_DAC, at_rest.min() - APPROACH_DAC, 65535 - at_rest.max())
     size_dac = 1
     while True:
         values = at_rest + size_dac * grid
@@ -531,107 +507,41 @@ def find_perturbation(monitor, perturbing, settle_s):
             if size_dac == 1:
                 raise RuntimeError(f"1 unit of {perturbing} takes the beam off the SightX")
             return size_dac // 2 * grid
-        if np.abs(slopes).max() * size_dac >= LARGEST_WOBBLE_OFFSET_PX or size_dac >= 16384:
+        edge_shift_px = np.abs(slopes).max() * size_dac
+        if edge_shift_px >= LARGEST_WOBBLE_OFFSET_PX or 2 * size_dac > largest_dac:
             return size_dac * grid
         size_dac *= 2
 
 
-def align(monitor, control, *, perturbing, calibration=None, centre_with=None, settle_s=0.2):
-    """Adjust a control until perturbing a second one leaves the beam centre in place.
-
-    For tilt balance, TiltBal is adjusted while CLA2 is perturbed. Return the new TiltBal and a
-    calibration, which a later run passes back to jump there with up to CALIBRATED_STEPS frames.
+def align(
+    monitor, control, *, perturbing, settle_s, calibration=None, centre_with=None,
+    approach_dac=0, largest_value=65535, name=None,
+):
+    """Set a control, such as TiltBal, where perturbing a second one, such as CLA2, leaves the
+    beam centre in place. Measure how far the perturbation's edge puts the beam from rest (px).
     """
-    name = CONSOLE_NAMES.get(control, control.split(".")[-1])
-    centre_response = (centre_beam(monitor, centre_with, CENTRING_TRIAL_DAC, settle_s)
-                       if centre_with else None)
     if calibration is None:
         perturbation_dac = find_perturbation(monitor, perturbing, settle_s)
     else:
         perturbation_dac = np.array(calibration["perturbation_dac"])
     values = np.array(read_value(monitor, perturbing), dtype=int) + perturbation_dac
-    first = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
-    second = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
-    if np.isnan(first).any() or np.isnan(second).any():
-        raise RuntimeError(f"no beam shift to measure before {name} changes")
-    noise = max(np.sqrt(np.mean((first - second) ** 2) / 2), SMALLEST_NOISE)
-    start_dac = np.array(read_value(monitor, control), dtype=int)
-
-    if calibration is not None:
-        slopes_per_dac = np.array(calibration["response_per_dac"])
-        step_dac = np.array(calibration["steps_dac"])
-        target_dac, left = start_dac, (first + second) / 2
-        for _ in range(CALIBRATED_STEPS):
-            target_dac = target_dac - np.round(
-                np.linalg.lstsq(slopes_per_dac, left, rcond=None)[0]).astype(int)
-            if (np.abs(target_dac - start_dac) > SEARCH_EDGE_STEPS * step_dac).any():
-                break
-            set_control(monitor, control, target_dac, step_dac, centre_with, centre_response,
-                        settle_s)
-            left = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
-            if np.isnan(left).any():
-                break
-            changeable, unchangeable = split_what_is_left(left, slopes_per_dac)
-            limit = find_limit_of_what_is_left(noise, slopes_per_dac)
-            if np.linalg.norm(changeable) < limit:
-                print(f"{name}: from the saved calibration")
-                print_value_and_what_is_left(name, target_dac, changeable, unchangeable, limit,
-                                             noise)
-                return target_dac, calibration
-        print(f"{name}: the saved calibration misses, a new grid follows")
-        set_control(monitor, control, start_dac, step_dac, centre_with, centre_response, settle_s)
-    else:
-        steps_dac = []
-        for direction in (X, Y):
-            step_dac = 1
-            while True:
-                set_control(monitor, control, start_dac + step_dac * direction, step_dac,
-                            centre_with, centre_response, settle_s)
-                slopes = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
-                if np.isnan(slopes).any():
-                    step_dac = max(step_dac // 2, 1)
-                    break
-                if np.linalg.norm(slopes - first) >= CLEAR_CHANGE_NOISE_WIDTHS * noise:
-                    break
-                if 2 * step_dac > MAX_CONTROL_VALUE.get(control, 65535) // 4:
-                    raise RuntimeError(
-                        f"{step_dac} units of {name} change the beam shift too little")
-                step_dac *= 2
-            set_control(monitor, control, start_dac, step_dac, centre_with, centre_response,
-                        settle_s)
-            steps_dac.append(step_dac)
-        step_dac = np.array(steps_dac)
-
-    middle_dac = start_dac
-    for _ in range(MAX_GRIDS):
-        slopes = []
-        for grid_step in GRID_STEPS:
-            set_control(monitor, control, middle_dac + step_dac * grid_step, step_dac,
-                        centre_with, centre_response, settle_s)
-            slopes.append(measure_beam_shift_per_unit(monitor, perturbing, values, settle_s))
-        slopes = np.array(slopes)
-        coefficients, curved, misfit = fit_grid(slopes, noise)
-        zero_step = find_zero_of_fit(slopes, coefficients, curved)
-        middle_dac = middle_dac + np.round(zero_step * step_dac).astype(int)
-        if np.abs(zero_step).max() >= 0.99 * SEARCH_EDGE_STEPS:
-            continue
-        set_control(monitor, control, middle_dac, step_dac, centre_with, centre_response,
-                    settle_s)
-        left = measure_beam_shift_per_unit(monitor, perturbing, values, settle_s)
-        slopes_per_dac = coefficients[1:3].T / step_dac
-        changeable, unchangeable = split_what_is_left(left, slopes_per_dac)
-        limit = find_limit_of_what_is_left(max(noise, misfit), slopes_per_dac)
-        print_value_and_what_is_left(name, middle_dac, changeable, unchangeable, limit, noise)
-        if np.linalg.norm(changeable) < limit:
-            return middle_dac, {
-                "perturbation_dac": perturbation_dac.tolist(),
-                "steps_dac": [int(v) for v in step_dac],
-                "response_per_dac": slopes_per_dac.tolist(),
-                "noise": float(max(noise, misfit)),
-            }
-        step_dac = np.maximum(step_dac // 2, 1)
-    set_control(monitor, control, start_dac, step_dac, centre_with, centre_response, settle_s)
-    raise RuntimeError(f"{name} did not reach its limit in {MAX_GRIDS} grids")
+    edge_dac = np.abs(perturbation_dac).max()
+    _, calibration = align_setting(
+        monitor, control,
+        lambda: edge_dac * measure_beam_shift_per_unit(monitor, perturbing, values, settle_s),
+        first_dac=FIRST_STEP_DAC,
+        largest_dac=(largest_value + 1) // LARGEST_STEP_FRACTION,
+        clear_change=CLEAR_CHANGE_PX,
+        good_enough=GOOD_ENOUGH_PX,
+        settle_s=settle_s,
+        centring=centre_with,
+        approach_dac=approach_dac,
+        largest_value=largest_value,
+        calibration=calibration,
+        name=name,
+    )
+    calibration["perturbation_dac"] = perturbation_dac.tolist()
+    return calibration
 
 
 def load_calibration(path, name):

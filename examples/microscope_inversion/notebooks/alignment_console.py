@@ -46,8 +46,9 @@ from simulated_neoarm import (
     whole_column,
 )
 from temgym_core.components import Plane, Rotator, Scanner
-from temgym_core.ray import Ray
 from temgym_core.plotting import legacy_beam_plot_params, plot_model, trace_ray_paths
+from temgym_core.pyjem_simulator.microscope import DIFF_FOCUS_DAC_PER_STEP
+from temgym_core.ray import Ray
 from temgym_core.run import run_to_end
 
 # A wobbler steps through one cycle in this many frames, at even steps of a sine wave. A test of
@@ -899,9 +900,143 @@ def cla2_to_cla1(scope, monitor, state):
     )
 
 
+# The right DIFF FOCUS knob setting: the steps that bring IL1 to the diffraction focus that the
+# simulated NEOARM hides.
+RIGHT_KNOB_STEPS = DIFF_FOCUS_IL1_DAC // DIFF_FOCUS_DAC_PER_STEP
+# The CLA1 wobble of the DIFF FOCUS console, in each axis. The value is a choice: about the size
+# that diff_focus.py finds. It swings the spot a few px at the right knob setting.
+DIFF_FOCUS_WOBBLE_DAC = 2500
+# The guide's spot sizes 1, 2, 4 and 5 are set against spot size 3 (PyJEM's index 2).
+REFERENCE_SPOT = 2
+SPOTS_TO_ALIGN = (0, 1, 3, 4)
+
+
+def swing_history_picture(history, right_steps, show_answer):
+    """Return a PNG of how far the spot swings (px) at each knob setting that you have tried."""
+    figure = Figure(figsize=(8, 3.2), dpi=80)
+    FigureCanvasAgg(figure)
+    axes = figure.subplots()
+    if history:
+        steps, swings_px = zip(*sorted(history.items()))
+        axes.plot(steps, swings_px, "o-", color="tab:red")
+        axes.plot(steps[-1:], swings_px[-1:], "o", color="black", markersize=10)
+    if show_answer:
+        axes.axvline(right_steps, color="0.6", linewidth=2)
+    axes.set_xlabel("DIFF FOCUS knob (steps)")
+    axes.set_ylabel("spot swing under the wobble (px)")
+    axes.set_title("the settings you have tried (black: now)", fontsize=10)
+    figure.subplots_adjust(left=0.1, right=0.97, top=0.88, bottom=0.2)
+    png = io.BytesIO()
+    figure.savefig(png, format="png")
+    return png.getvalue()
+
+
+def diff_focus(scope, monitor, state):
+    """Return the DIFF FOCUS: the CLA1 wobble in DIFF at 80 cm, with the spot held still."""
+    # The guide sets the shift balance first, so the console starts with ShiftBal right.
+    scope.deflectors["ShifBal"] = list(
+        np.array(ALIGNED["ShifBal"]) + np.array(HIDDEN["pivot_error_dac"]["ShifBal"]))
+    set_value(monitor, "eos.function_mode", 4)
+    set_value(monitor, "eos.current_mag_selector_id", 10)
+    state["amplitude"], state["wobbler"] = DIFF_FOCUS_WOBBLE_DAC, "CLA1"
+    history = {}
+
+    def frames():
+        """Return the frames of CLA1 wobbling x and y together, and keep how far the spot swings.
+
+        The plot keeps the swings of one wobble size. A new wobble size starts a new plot.
+        """
+        if state.get("plotted_amplitude") != state["amplitude"]:
+            history.clear()
+            state["plotted_amplitude"] = state["amplitude"]
+        wobble = wobble_frames(monitor, "CLA1", state["amplitude"] * (X + Y))
+        centres = np.array([microscope_functions.find_beam(frame)[:2] for frame in wobble])
+        state["swing_px"] = float(np.hypot(*np.ptp(centres, axis=0)))
+        if np.isfinite(state["swing_px"]):
+            history[int(read_value(monitor, "eos.diff_focus_steps"))] = state["swing_px"]
+        return wobble
+
+    def count_the_knobs_steps():
+        """Take the simulated knob's place as this monitor's count of turned steps.
+
+        jemwrap counts the steps that one monitor turned. A script or an earlier console turned
+        the knob through another monitor.
+        """
+        turned = jemwrap.control._set_by_script(monitor)["knob_steps"]
+        turned["eos.diff_focus_steps"] = int(scope.diff_focus_steps)
+
+    count_the_knobs_steps()
+
+    tests = [Test(
+        name="CLA1 wobbling x and y together", setting="DIFF FOCUS (knob steps)", frames=frames,
+        picture=lambda show, scales: (swing_history_picture(history, RIGHT_KNOB_STEPS, show), None),
+    )]
+    return Alignment(
+        mode=4, selector=10, settings={"DIFF FOCUS (knob steps)": "eos.diff_focus_steps"},
+        right={"eos.diff_focus_steps": RIGHT_KNOB_STEPS}, misalign_dac=100, step_dac=(5, 50),
+        centring="PLA", centring_dac=1000, tests=tests, after_automate=count_the_knobs_steps,
+        notes=lambda: [f"the spot swings {state['swing_px']:.1f} px",
+                       "Turn DIFF FOCUS until the spot holds still."],
+    )
+
+
+def spot_alignment(scope, monitor, state):
+    """Return the spot alignment: spot size 1, 2, 4 or 5 against spot size 3, at X25k."""
+    scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
+    set_value(monitor, "eos.function_mode", 0)
+    set_value(monitor, "eos.current_mag_selector_id", 11)
+    # As spot_alignment.py does, CL3 converges the beam at each spot size. The spot table's CL3
+    # must be read first, because free lens control then holds CL3.
+    table_cl3_dac, point_cl3_dac = {}, {}
+    for spot in range(5):
+        set_value(monitor, "eos.spot_size", spot)
+        table_cl3_dac[spot] = int(read_value(monitor, "lens.CL3"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        for spot in range(5):
+            set_value(monitor, "eos.spot_size", spot)
+            point_cl3_dac[spot] = microscope_functions.converge_beam(
+                monitor, table_cl3_dac[spot], 0.0)
+
+    def go_to(spot):
+        """Return a function that sets the spot size, then CL3 from below to its point."""
+        def set_spot():
+            set_value(monitor, "eos.spot_size", spot)
+            set_lens_from_below(monitor, "CL3", point_cl3_dac[spot], 0.0)
+        return set_spot
+
+    def frames_against_reference(spot):
+        """Return the frames of spot size 3 and of ``spot``, and keep how far apart they lie."""
+        frames = two_settings_frames(monitor, go_to(REFERENCE_SPOT), go_to(spot), go_to(spot))
+        centres = np.array([microscope_functions.find_beam(frame)[:2]
+                            for frame in (frames[0], frames[-1])])
+        state["gap_px"] = float(np.hypot(*(centres[1] - centres[0])))
+        state["spot"] = spot
+        return frames
+
+    tests = [
+        Test(name=f"spot size {spot + 1} against 3", setting="SPOT ALIGN (SpotA)",
+             frames=lambda spot=spot: frames_against_reference(spot),
+             picture=lambda show, scales, spot=spot: ray_views.gun_picture(
+                 scope, "spot sizes", {}, False, scales, point_cl3_dac, (REFERENCE_SPOT, spot)),
+             centre_at={"eos.spot_size": REFERENCE_SPOT, "lens.CL3": point_cl3_dac[REFERENCE_SPOT]})
+        for spot in SPOTS_TO_ALIGN
+    ]
+    go_to(SPOTS_TO_ALIGN[0])()
+    state["gap_px"], state["spot"] = float("nan"), SPOTS_TO_ALIGN[0]
+    return Alignment(
+        mode=0, selector=11, settings={"SPOT ALIGN (SpotA)": "deflectors.SpotA"}, right={},
+        misalign_dac=0, step_dac=(5, 50), centring="CLA1", centring_dac=40, tests=tests,
+        notes=lambda: [f"spot size {state['spot'] + 1}: the beam lies {state['gap_px']:.1f} px",
+                       "from where spot size 3 puts it."],
+        answer=lambda: ["Right: the beam of every spot size", "lies where spot size 3 puts it."],
+    )
+
+
 ALIGNMENTS = {
     "tilt balance": tilt_balance,
     "shift balance": shift_balance,
+    "diff focus": diff_focus,
+    "spot alignment": spot_alignment,
     "gun": gun,
     "condenser aperture": condenser_aperture,
     "condenser stigmator": condenser_stigmator,
@@ -979,8 +1114,17 @@ def open_console(script, name, condenser_hole=1):
         return alignment.tests[state["test"]]
 
     def read(setting):
-        """Return a setting's values (x, y) as plain integers."""
-        return np.array([int(v) for v in read_value(monitor, setting)])
+        """Return a setting's values (x, y, or the one number) as plain integers."""
+        return np.atleast_1d(np.array(read_value(monitor, setting))).astype(int)
+
+    def put(setting, values):
+        """Set a setting to ``values``, a tuple (x, y) or the one number."""
+        values = [int(v) for v in values]
+        set_value(monitor, setting, values[0] if len(values) == 1 else tuple(values))
+
+    def as_text(values):
+        """Return ``values`` as text, a tuple (x, y) or the one number."""
+        return str(int(values[0])) if len(values) == 1 else str(tuple(int(v) for v in values))
 
     def centre_beam_again():
         """Bring the beam to the middle of the SightX with CLA1 or PLA, and find it when lost."""
@@ -1015,10 +1159,10 @@ def open_console(script, name, condenser_hole=1):
             setting = f"X{shown // 1000}k" if alignment.mode == 0 else f"{shown} cm"
             lines = [f"SightX at {setting}", f"test: {test().name}", ""]
         for label, setting in alignment.settings.items():
-            lines.append(f"{label:20s} {tuple(int(v) for v in read(setting))}")
+            lines.append(f"{label:20s} {as_text(read(setting))}")
         centring = f"deflectors.{alignment.centring}"
         lines += [
-            f"{alignment.centring:20s} {tuple(int(v) for v in read(centring))}",
+            f"{alignment.centring:20s} {as_text(read(centring))}",
             *([] if alignment.stem else
               [f"{'selector':20s} {int(read_value(monitor, 'eos.current_mag_selector_id'))}"]),
             f"{'spot size':20s} {int(read_value(monitor, 'eos.spot_size')) + 1}",
@@ -1033,9 +1177,9 @@ def open_console(script, name, condenser_hole=1):
         elif state["show_answer"]:
             lines.append("")
             for label, setting in alignment.settings.items():
-                right = np.array(alignment.right[setting])
-                lines += [f"right {label}: {tuple(int(v) for v in right)}",
-                          f"  off by {tuple(int(v) for v in read(setting) - right)}"]
+                right = np.atleast_1d(np.array(alignment.right[setting]))
+                lines += [f"right {label}: {as_text(right)}",
+                          f"  off by {as_text(read(setting) - right)}"]
         return "\n".join(lines)
 
     # The operator's preparation: the guide's magnification or camera length, beam centred.
@@ -1072,7 +1216,9 @@ def open_console(script, name, condenser_hole=1):
 
     def change_setting(setting, direction, units):
         """Change ``setting`` (a jemwrap name) by ``units`` along ``direction`` (X or Y)."""
-        set_value(monitor, setting, tuple(int(v) for v in read(setting) + units * direction))
+        now = read(setting)
+        along = direction if now.size == 2 else np.ones(1, dtype=int)
+        put(setting, now + units * along)
 
     def change_selector(step):
         """Go one magnification or camera length up (+1) or down (-1)."""
@@ -1086,8 +1232,9 @@ def open_console(script, name, condenser_hole=1):
     def misalign():
         """Put each setting off by an amount you cannot see, then centre the beam again."""
         for setting, right in alignment.right.items():
-            off = rng.integers(-alignment.misalign_dac, alignment.misalign_dac + 1, size=2)
-            set_value(monitor, setting, tuple(int(v) for v in np.array(right) + off))
+            right = np.atleast_1d(np.array(right))
+            off = rng.integers(-alignment.misalign_dac, alignment.misalign_dac + 1, size=right.size)
+            put(setting, right + off)
         centre_beam_again()
 
     def show_still(frame, lines, with_mark=True):
@@ -1175,7 +1322,7 @@ def open_console(script, name, condenser_hole=1):
     def steps(setting, axis, direction):
         """Return four buttons that change ``setting`` along one axis, by small and large steps."""
         small, large = alignment.step_dac
-        return [button(f"{axis} {units:+d}",
+        return [button(f"{axis} {units:+d}".strip(),
                        lambda units=units: change_setting(setting, direction, units))
                 for units in (-large, -small, small, large)]
 
@@ -1211,7 +1358,10 @@ def open_console(script, name, condenser_hole=1):
     for label, setting in list(alignment.settings.items()) + [
         (centring_name[alignment.centring], f"deflectors.{alignment.centring}")
     ]:
-        rows += [(f"{label} x", steps(setting, "x", X)), (f"{label} y", steps(setting, "y", Y))]
+        if read(setting).size == 1:
+            rows.append((label, steps(setting, "", X)))
+        else:
+            rows += [(f"{label} x", steps(setting, "x", X)), (f"{label} y", steps(setting, "y", Y))]
     if alignment.centres_beam:
         rows.append(("", [button("centre the beam", centre_beam_again)]))
     if alignment.buttons:
