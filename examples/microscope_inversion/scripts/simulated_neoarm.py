@@ -513,11 +513,13 @@ GOLD_FILM = PolycrystallineFilm(
     weights=jnp.array([AU_WEIGHTS[ring] for ring in AU_RINGS]),
     z=SPECIMEN_Z,
 )
-# The operator's parallel beam at DIFF 80 cm. CL3 goes this far below its table value. IL1 goes this
-# far above its own, the diffraction focus, so the rings are sharp. The console's IL1 misses the
-# truth's back focal plane. Found by scans in steps of 100 units on the simulated NEOARM.
+# The operator's parallel beam at DIFF 80 cm. CL3 goes this far below its table value. The
+# simulated table has IL1 at the diffraction focus, so the rings are sharp and the DIFF FOCUS knob
+# is right at 0 steps. The real table's IL1 lies DIFF_TABLE_IL1_MISSES_DAC below the truth's back
+# focal plane, found by scans in steps of 100 units. The simulated table adds it.
 PARALLEL_CL3_DAC = -1600
-DIFF_FOCUS_IL1_DAC = 800
+DIFF_TABLE_IL1_MISSES_DAC = 800
+DIFF_FOCUS_IL1_DAC = 0
 
 
 # How far the HT wobbler moves the high tension each way. The NEOARM's value is not known. This
@@ -550,6 +552,8 @@ def simulated_neoarm(
         spot=2,
         ray_sample_power=ray_sample_power,
     )
+    for _, row in scope.diffraction_table:
+        row["IL1"] += DIFF_TABLE_IL1_MISSES_DAC
     # The simulator starts every deflector at 32768. The real console row has the aligned values.
     # SpotA already has the value of spot 2 from the spot table.
     scope.deflectors.update(
