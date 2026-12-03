@@ -21,9 +21,9 @@ that a script must not change, and sets the start values back. The principal dec
 
 1. The "Control" section of `jemwrap/requirements.md`: the five functions and the values a
    script may set (`SETTABLE` in `jemwrap/src/jemwrap/control.py`).
-2. The pattern below. `examples/microscope_inversion/scripts/centre_beam.py` is a whole
+2. The pattern below. `examples/microscope_inversion/common/centre_beam.py` is a whole
    script built the same way.
-3. `examples/microscope_inversion/scripts/simulated_neoarm.py`: the simulated NEOARM behind
+3. `examples/microscope_inversion/common/simulated_neoarm.py`: the simulated NEOARM behind
    PyJEM's names.
 4. The `readable-python` skill. Its rules for code and comments apply here.
 
@@ -47,7 +47,7 @@ that a script must not change, and sets the start values back. The principal dec
    below" or "take a frame and find the beam". A function has a name that an operator would
    say. A function does one action. A step that happens once is plain lines.
 5. **A shared file needs a reason.** When two scripts need the same function, put the
-   function in one file of plain functions, `microscope_functions.py`, next to the scripts.
+   function in one file of plain functions, `microscope_functions.py`, in `common/`.
    Each function takes the monitor as its first argument. The file has no classes and no
    state. Say that you made this decision and why.
 6. **Loops are visible.** A loop over magnifications or over deflector values is a `for`
@@ -110,7 +110,7 @@ that a script must not change, and sets the start values back. The principal dec
     script does the same before it gives up.
 13. **Show the run.** A script that aligns gets a notebook. The notebook shows each frame that
     the script takes, with the values that it sets. It also has a console where a person practises
-    the same step by hand on the simulated microscope (`notebooks/alignment_tilt_balance.ipynb`).
+    the same step by hand on the simulated microscope (`tem_alignment/alignment_tilt_balance.ipynb`).
 
 ## Safety
 
