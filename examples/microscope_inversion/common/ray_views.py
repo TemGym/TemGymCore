@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from PIL import Image
 
 from simulated_neoarm import DRAWING, SPECIMEN_Z
 from temgym_core.components import (
@@ -153,16 +154,13 @@ def pivot_place(pivot_z, target_z, target):
     return f"{abs(distance_m) * 1e3:.1f} mm {side} the {target}"
 
 
-def pivot_picture(scope, balance, wobbler, kick, coordinate, right_dac, show_answer=False):
-    """Return a PNG of the two sides of the wobble from the source to the specimen, with the pivot.
+def pivot_background(scope, balance, wobbler, kick, coordinate, right_dac, source):
+    """Return the lenses, scales, labels and grey sides of the pivot picture, which stay.
 
-    ``right_dac`` is the right balance. It sets the scales, and ``show_answer`` draws it in grey.
+    The figure is drawn once. ``region`` keeps that drawing, so a later picture draws only the
+    red and blue sides over it.
     """
-    source = Ray(x=jnp.zeros(1), y=jnp.zeros(1), dx=jnp.zeros(1), dy=jnp.zeros(1),
-                 z=jnp.full(1, float(DRAWING["Source"] / DRAWING["Screen"])),
-                 pathlength=jnp.zeros(1), voltage=jnp.full(1, scope.beam_voltage_v()))
     shift = balance == "ShiftBal"
-    columns = wobble_columns(scope, wobbler, kick, through_objective=shift)
     right_columns = wobble_columns(scope, wobbler, kick, {CONSOLE_NAME[balance]: right_dac},
                                    through_objective=shift)
     mm = DRAWING["Screen"] * 1e3
@@ -177,90 +175,153 @@ def pivot_picture(scope, balance, wobbler, kick, coordinate, right_dac, show_ans
         # The beam shifts on the specimen without a tilt when the two sides leave it parallel.
         # They do so when they cross at the objective's front focal plane. Then they meet again
         # at its back focal plane, which the SightX shows in DIFF, and the spot stays still.
-        prefield = next(part for part in columns[0] if type(part) is Lens)
-        cm_z = max(float(part.z) for part in columns[0]
+        prefield = next(part for part in right_columns[0] if type(part) is Lens)
+        cm_z = max(float(part.z) for part in right_columns[0]
                    if isinstance(part, PolePieceLens) and float(part.z) < SPECIMEN_Z)
         target = "objective's front focal plane"
         target_z = float(prefield.z) - float(prefield.focal_length)
-        seen_z = float(columns[0][-2].z)
-        close_top, close_bottom = cm_z - ZOOM_L, float(columns[0][-1].z)
+        seen_z = float(right_columns[0][-2].z)
+        close_top, close_bottom = cm_z - ZOOM_L, float(right_columns[0][-1].z)
         close_title = "from CM to the back focal plane"
         close_ticks = {"CM": cm_z, "front focal plane": target_z, "back focal plane": seen_z}
-    crossings, pivot_z, lines, seen = wobble_lines(columns, source, coordinate, target_z, seen_z)
     right_crossings, right_pivot_z, right_lines, _ = wobble_lines(
         right_columns, source, coordinate, target_z, seen_z)
-    drawn = [(columns, ("tab:red", "tab:blue"))]
-    if show_answer:
-        # The grey sides go first, so the red and blue sides of the present balance lie on top.
-        drawn.insert(0, (right_columns, ("0.65", "0.65")))
     figure = Figure(figsize=(10, 6), dpi=80)
-    FigureCanvasAgg(figure)
+    canvas = FigureCanvasAgg(figure)
     overview, zoom = figure.subplots(1, 2)
-    # plot_model draws each lens as wide as the rays through it, so it is called once. The sides
-    # are traced and drawn as lines. Lenses and scales follow the right balance, so they change
-    # with the wobble's amplitude only. Without names, plot_model shows class names.
+    # plot_model draws each lens as wide as the rays through it, so it is called once. Lenses and
+    # scales follow the right balance, so they change with the wobble's amplitude only. Without
+    # names, plot_model shows class names.
     for ax in (overview, zoom):
         plot_model(right_columns[0], rays=source, ax=ax, ray_coordinate=coordinate,
-                   component_labels=[""] * len(columns[0]),
+                   component_labels=[""] * len(right_columns[0]),
                    plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False,
-                                                    component_lw=2.5))
-        for sides, colours in drawn:
-            for column, colour in zip(sides, colours):
-                z, position = trace_with_lens_planes(column, source, coordinate)
-                ax.plot(position[:, 0], z, color=colour, linewidth=1.6)
+                                                       component_lw=2.5))
         for z in {target_z, seen_z}:
             ax.axhline(z, color="black", linewidth=1)
     # The two coils share one name, so their tick sits halfway between them.
     heights = {}
-    for part, name in zip(columns[0], part_names(columns[0], OVERVIEW_TOP_L)):
+    for part, name in zip(right_columns[0], part_names(right_columns[0], OVERVIEW_TOP_L)):
         if name:
             heights.setdefault(name, []).append(float(part.z))
     overview.set_yticks([np.mean(z) for z in heights.values()], list(heights))
-    overview.set_ylim(max(SPECIMEN_Z + ZOOM_L, float(columns[0][-1].z)), OVERVIEW_TOP_L)
+    overview.set_ylim(max(SPECIMEN_Z + ZOOM_L, float(right_columns[0][-1].z)), OVERVIEW_TOP_L)
     z, position = trace_ray_paths(right_columns[0], source, ray_coordinate=coordinate)
     shown = np.asarray(z) > OVERVIEW_TOP_L
     widest = np.abs(np.asarray(position)[:, 0][shown]).max()
     overview.set_xlim(-1.5 * widest, 1.5 * widest)
-    overview.plot(np.zeros(len(crossings)), crossings, "o", color="tab:orange", markersize=7)
-    pivots = overview.secondary_yaxis("right")
-    # The crossings near the specimen are in the close view.
-    far = [z for z in crossings if abs(z - SPECIMEN_Z) > 2 * ZOOM_L]
-    pivots.set_yticks(far, [f"{(z - SPECIMEN_Z) * mm:.0f} mm" for z in far])
-    pivots.tick_params(colors="tab:orange")
-    overview.set_title(f"the {wobbler} wobble through the column", fontsize=10)
     overview.xaxis.set_major_formatter(lambda x, _: f"{x * 1e6:g}")
     overview.set_xlabel("across the axis (um)")
     reach = abs(right_lines[0][1]) * max(target_z - close_top, close_bottom - target_z) * 1.5
     zoom.set_xlim(-reach, reach)
     zoom.set_ylim(close_bottom, close_top)
     zoom.set_yticks(list(close_ticks.values()), list(close_ticks))
-    if np.isfinite(pivot_z):
-        zoom.plot([lines[0][0] + lines[0][1] * (pivot_z - target_z)], [pivot_z], "o",
-                  color="tab:orange", markersize=9)
     zoom.set_title(close_title, fontsize=10)
     nm = reach < 1e-6
     zoom.xaxis.set_major_formatter(lambda x, _: f"{x * (1e9 if nm else 1e6):g}")
     zoom.set_xlabel(f"across the axis ({'nm' if nm else 'um'})")
+    overview.set_title(f"the {wobbler} wobble through the column", fontsize=10)
+    figure.subplots_adjust(left=0.1, right=0.97, top=0.93, bottom=0.23, wspace=0.45)
+    canvas.draw()
+    return dict(
+        figure=figure, canvas=canvas, region=canvas.copy_from_bbox(figure.bbox),
+        overview=overview, zoom=zoom, shift=shift, target=target, target_z=target_z, seen_z=seen_z,
+        mm=mm, right_columns=right_columns, right_crossings=right_crossings,
+        right_pivot_z=right_pivot_z, right_lines=right_lines, close_top=close_top,
+        close_bottom=close_bottom,
+    )
+
+
+def pivot_picture(scope, balance, wobbler, kick, coordinate, right_dac, show_answer=False,
+                  background=None):
+    """Return a PNG of the wobble's two sides with the pivot, and the background for the next call.
+
+    ``background`` from the last call makes the drawing fast. ``right_dac`` is the right balance,
+    and ``show_answer`` draws it in grey.
+    """
+    source = Ray(x=jnp.zeros(1), y=jnp.zeros(1), dx=jnp.zeros(1), dy=jnp.zeros(1),
+                 z=jnp.full(1, float(DRAWING["Source"] / DRAWING["Screen"])),
+                 pathlength=jnp.zeros(1), voltage=jnp.full(1, scope.beam_voltage_v()))
+    if background is None:
+        background = pivot_background(scope, balance, wobbler, kick, coordinate, right_dac, source)
+    b = background
+    overview, zoom, target_z, seen_z = b["overview"], b["zoom"], b["target_z"], b["seen_z"]
+    columns = wobble_columns(scope, wobbler, kick, through_objective=b["shift"])
+    crossings, pivot_z, lines, seen = wobble_lines(columns, source, coordinate, target_z, seen_z)
+    mm = b["mm"]
+    artists = []
+    if show_answer:
+        # The grey sides go first, so the red and blue sides of the present balance lie on top.
+        for column in b["right_columns"]:
+            z, position = trace_with_lens_planes(column, source, coordinate)
+            artists += [ax.plot(position[:, 0], z, color="0.65", linewidth=1.6)[0]
+                        for ax in (overview, zoom)]
+    for column, colour in zip(columns, ("tab:red", "tab:blue")):
+        z, position = trace_with_lens_planes(column, source, coordinate)
+        artists += [ax.plot(position[:, 0], z, color=colour, linewidth=1.6)[0]
+                    for ax in (overview, zoom)]
+    artists += overview.plot(np.zeros(len(crossings)), crossings, "o", color="tab:orange",
+                             markersize=7)
+    # The crossings near the specimen are in the close view.
+    for z in crossings:
+        if abs(z - SPECIMEN_Z) > 2 * ZOOM_L:
+            artists.append(overview.text(
+                1.02, z, f"{(z - SPECIMEN_Z) * mm:.0f} mm", color="tab:orange", fontsize=8,
+                va="center", transform=overview.get_yaxis_transform(), clip_on=False))
+    if np.isfinite(pivot_z):
+        artists += zoom.plot([lines[0][0] + lines[0][1] * (pivot_z - target_z)], [pivot_z], "o",
+                             color="tab:orange", markersize=9)
     apart_m = abs(seen[0][0] - seen[1][0])
-    if not shift:
+    if not b["shift"]:
         gap = f"The two sides land {apart_m * 1e9:.1f} nm apart on it."
     else:
         gap = f"The two sides meet {apart_m * 1e6:.2f} um apart at the back focal plane."
     results = ["Orange: the pivot point and its images. "
-               f"The pivot is {pivot_place(pivot_z, target_z, target)}.", gap]
+               f"The pivot is {pivot_place(pivot_z, target_z, b['target'])}.", gap]
     if show_answer:
-        overview.plot(np.zeros(len(right_crossings)), right_crossings, "o", markerfacecolor="none",
-                      color="0.45", markersize=10)
-        if np.isfinite(right_pivot_z):
-            zoom.plot([right_lines[0][0]], [right_pivot_z], "o", markerfacecolor="none",
-                      color="0.45", markersize=12)
+        artists += overview.plot(np.zeros(len(b["right_crossings"])), b["right_crossings"], "o",
+                                 markerfacecolor="none", color="0.45", markersize=10)
+        if np.isfinite(b["right_pivot_z"]):
+            artists += zoom.plot([b["right_lines"][0][0]], [b["right_pivot_z"]], "o",
+                                 markerfacecolor="none", color="0.45", markersize=12)
         results.append(f"Grey: the right {balance}. "
-                       f"Its pivot is {pivot_place(right_pivot_z, target_z, target)}.")
-    figure.text(0.5, 0.02, "\n".join(results), ha="center", fontsize=10)
-    figure.subplots_adjust(left=0.1, right=0.97, top=0.93, bottom=0.23, wspace=0.45)
+                       f"Its pivot is {pivot_place(b['right_pivot_z'], target_z, b['target'])}.")
+    artists.append(b["figure"].text(0.5, 0.02, "\n".join(results), ha="center", fontsize=10))
+    return draw_over(background, artists), background
+
+
+def draw_over(background, artists):
+    """Return a PNG of ``artists`` drawn over the background's kept drawing. Remove them after.
+
+    The PNG is stored with little compression, which is several times faster to make.
+    """
+    canvas = background["canvas"]
+    canvas.restore_region(background["region"])
+    for artist in artists:
+        (artist.axes or background["figure"]).draw_artist(artist)
+    image = Image.fromarray(np.asarray(canvas.buffer_rgba()))
     png = io.BytesIO()
-    figure.savefig(png, format="png")
+    image.save(png, format="PNG", compress_level=1)
+    for artist in artists:
+        artist.remove()
     return png.getvalue()
+
+
+def kept_or_made(background, name, key, make):
+    """Return what ``make()`` gave for ``key`` and the background keeps as ``name``, or make it.
+
+    The right sides depend on every value but the one the test adjusts, so they stay while it
+    changes.
+    """
+    kept = background.get(name)
+    if kept is None or kept[0] != key:
+        kept = background[name] = (key, make())
+    return kept[1]
+
+
+def values_key(console, adjusted):
+    """Return a key of the console's values, without the ``adjusted`` ones."""
+    return repr(sorted((name, value) for name, value in console.items() if name not in adjusted))
 
 
 def column_to_specimen(scope, console):
@@ -335,39 +396,34 @@ def trace_with_lens_planes(column, rays, coordinate="x_rot"):
 def draw_side(ax, z, position, colour):
     """Draw a side as a band between its rays, with the mean ray (the last column) as a line.
 
-    The band is the lowest and highest ray at each step. It narrows at a crossover.
+    The band is the lowest and highest ray at each step. It narrows at a crossover. Return the
+    artists.
     """
     rays = position[:, :-1]
     gap = np.isnan(rays).all(axis=1)
     lowest = np.where(gap, np.nan, np.nanmin(np.where(gap[:, None], 0.0, rays), axis=1))
     highest = np.where(gap, np.nan, np.nanmax(np.where(gap[:, None], 0.0, rays), axis=1))
-    ax.fill_betweenx(z, lowest, highest, color=colour, alpha=0.25, linewidth=0)
-    ax.plot(np.column_stack([lowest, highest]), z[:, None], color=colour, linewidth=0.8, alpha=0.7)
-    ax.plot(position[:, -1], z, color=colour, linewidth=1.4, zorder=3)
+    return [
+        ax.fill_betweenx(z, lowest, highest, color=colour, alpha=0.25, linewidth=0),
+        *ax.plot(np.column_stack([lowest, highest]), z[:, None], color=colour, linewidth=0.8,
+                 alpha=0.7),
+        *ax.plot(position[:, -1], z, color=colour, linewidth=1.4, zorder=3),
+    ]
 
 
-def sides_picture(parts, traced, drawn_paths, show_answer, close, results, scales,
-                  named=NAMED_PARTS, marks=()):
-    """Return a PNG of a test's two sides, red, blue, then the right ones, and the scales.
+def sides_background(parts, traced, close, named):
+    """Return the parts, scales and labels of the two-sides picture, which stay, drawn once.
 
-    ``traced`` and ``drawn_paths`` hold the four sides, the second from trace_with_lens_planes.
-    ``close`` is the close view (centre z, half height in L, title, ticks), ``scales`` its widths.
+    The scales hold all four sides of ``traced``. ``region`` keeps the drawing.
     """
     centre_z, half_l, close_title, close_ticks = close
-    traced = [traced[:2], traced[2:]]
-    drawn_paths = [drawn_paths[:2], drawn_paths[2:]]
     top_z = float(parts[1].z[0])
-    if scales is None:
-        widest = max(np.abs(position).max() for z, position in traced[1] + traced[0])
-        nearest = max(np.abs(position_at(z, position, centre_z + side * half_l)).max()
-                      for z, position in traced[1] + traced[0] for side in (-1, 1))
-        scales = (1.5 * widest, 1.5 * nearest + 1e-12)
-    drawn = [(drawn_paths[0], ("tab:red", "tab:blue"))]
-    if show_answer:
-        # The grey sides go first, so the red and blue sides lie on top.
-        drawn.insert(0, (drawn_paths[1], ("0.65", "0.65")))
+    widest = max(np.abs(position).max() for z, position in traced)
+    nearest = max(np.abs(position_at(z, position, centre_z + side * half_l)).max()
+                  for z, position in traced for side in (-1, 1))
+    scales = (1.5 * widest, 1.5 * nearest + 1e-12)
     figure = Figure(figsize=(10, 6), dpi=80)
-    FigureCanvasAgg(figure)
+    canvas = FigureCanvasAgg(figure)
     overview, zoom = figure.subplots(1, 2)
     # plot_model draws the parts once, each lens as wide as the right sides' rays through it.
     # Without names it shows class names.
@@ -377,13 +433,8 @@ def sides_picture(parts, traced, drawn_paths, show_answer, close, results, scale
                    component_labels=[""] * len(column),
                    plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False,
                                                     component_lw=2.5))
-        for pair, colours in drawn:
-            for (z, position), colour in zip(pair, colours):
-                draw_side(ax, z, position, colour)
         for z in close_ticks.values():
             ax.axhline(z, color="black", linewidth=1)
-    for x, z, colour in marks:
-        zoom.plot([x], [z], "o", color=colour, markersize=8)
     heights = {}
     for part, name in zip(column, part_names(column, top_z)):
         if name in named:
@@ -401,11 +452,36 @@ def sides_picture(parts, traced, drawn_paths, show_answer, close, results, scale
     zoom.xaxis.set_major_formatter(lambda x, _: f"{x * (1e9 if nm else 1e6):g}")
     zoom.set_xlabel(f"across the axis ({'nm' if nm else 'um'})")
     zoom.set_title(close_title, fontsize=10)
-    figure.text(0.5, 0.02, "\n".join(results), ha="center", fontsize=10)
     figure.subplots_adjust(left=0.13, right=0.97, top=0.93, bottom=0.23, wspace=0.45)
-    png = io.BytesIO()
-    figure.savefig(png, format="png")
-    return png.getvalue(), scales
+    canvas.draw()
+    return dict(figure=figure, canvas=canvas, region=canvas.copy_from_bbox(figure.bbox),
+                overview=overview, zoom=zoom)
+
+
+def sides_picture(parts, traced, drawn_paths, show_answer, close, results, background,
+                  named=NAMED_PARTS, marks=()):
+    """Return a PNG of a test's two sides, red, blue, then the right ones, and the background.
+
+    ``traced`` and ``drawn_paths`` (from trace_with_lens_planes) hold the four sides. ``close`` is
+    the close view (centre z, half height in L, title, ticks). Later calls draw over the first.
+    """
+    if "figure" not in background:
+        background.update(sides_background(parts, traced, close, named))
+    overview, zoom = background["overview"], background["zoom"]
+    drawn = [(drawn_paths[:2], ("tab:red", "tab:blue"))]
+    if show_answer:
+        # The grey sides go first, so the red and blue sides lie on top.
+        drawn.insert(0, (drawn_paths[2:], ("0.65", "0.65")))
+    artists = []
+    for ax in (overview, zoom):
+        for pair, colours in drawn:
+            for (z, position), colour in zip(pair, colours):
+                artists += draw_side(ax, z, position, colour)
+    for x, z, colour in marks:
+        artists += zoom.plot([x], [z], "o", color=colour, markersize=8)
+    artists.append(background["figure"].text(0.5, 0.02, "\n".join(results), ha="center",
+                                             fontsize=10))
+    return draw_over(background, artists), background
 
 
 def beam_rays(column, source_z, mean, covariance, voltage_v):
@@ -425,41 +501,52 @@ def beam_rays(column, source_z, mean, covariance, voltage_v):
 
 
 def spot_values(scope, spot):
-    """Return the values that spot size ``spot`` (PyJEM's index) sets: CL1, CL3, CM and SpotA."""
-    return scope.spot_table[spot] | {
-        name: tuple(value) for name, value in scope.spot_deflectors.get(spot, {}).items()
-    }
+    """Return the values that spot size ``spot`` (PyJEM's index) sets: CL1, CL3, CM and SpotA.
+
+    The simulated NEOARM keeps the SpotA of the spot size set now in its deflectors. It copies it
+    to its spot table only when the spot size changes.
+    """
+    deflectors = scope.spot_deflectors.get(spot, {})
+    if spot == scope.spot:
+        deflectors = {name: scope.deflectors[name] for name in deflectors}
+    return scope.spot_table[spot] | {name: tuple(value) for name, value in deflectors.items()}
 
 
-def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=None, spots=(4, 0)):
-    """Return a PNG of the beam's centre for the two sides of a gun test, and the scales.
+def gun_picture(scope, test, right_gun, show_answer, background, cl3_dac_by_spot=None,
+                spots=(4, 0)):
+    """Return a PNG of the beam's centre for the two sides of a gun test, and the background.
 
     ``test`` is "anode wobbler" or "spot sizes". ``right_gun`` holds the right GunA1 and GunA2.
     ``cl3_dac_by_spot`` holds the CL3 of the two ``spots`` (PyJEM's index) for "spot sizes".
     """
+    background = {} if background is None else background
     voltage_v = scope.beam_voltage_v()
     console = dict(scope.physical_setting().console)
 
     def sides_for(values):
+        """Return the parts, the traced paths and the paths to draw of the test's two sides."""
         if test == "anode wobbler":
             settings = [values | {"A2Wobble": 1.0}, values | {"A2Wobble": -1.0}]
         else:
             settings = [values | spot_values(scope, spot) | {"CL3": cl3_dac_by_spot[spot]}
                         for spot in spots]
-        pair = []
+        parts, traced, drawn_paths = [], [], []
         for setting in settings:
             column, source_z, mean, covariance = column_to_specimen(scope, setting)
-            pair.append((column, rays_from(source_z, mean, voltage_v),
-                         beam_rays(column, source_z, mean, covariance, voltage_v)))
-        return pair
+            middle = rays_from(source_z, mean, voltage_v)
+            parts.append((column, middle))
+            traced.append(trace(column, middle))
+            drawn_paths.append(trace_with_lens_planes(
+                column, beam_rays(column, source_z, mean, covariance, voltage_v)))
+        return parts[0], traced, drawn_paths
 
-    sides = sides_for(console)
-    right_sides = sides_for(console | right_gun)
-    traced = [trace(column, rays) for column, rays, _ in sides + right_sides]
-    drawn_paths = [trace_with_lens_planes(column, bundle)
-                   for column, _, bundle in sides + right_sides]
+    parts, traced, drawn_paths = sides_for(console)
+    # Without a right gun, as in the spot alignment, the right sides are the sides themselves.
+    right_parts, right_traced, right_drawn = (parts, traced, drawn_paths) if not right_gun else (
+        kept_or_made(background, "right sides", values_key(console, right_gun),
+                     lambda: sides_for(console | right_gun)))
     _, _, mean, _ = column_to_specimen(scope, console | {"A2Wobble": 0.0})
-    ends = [position_at(z, position, SPECIMEN_Z)[0] for z, position in traced[:2]]
+    ends = [position_at(z, position, SPECIMEN_Z)[0] for z, position in traced]
     names = ("the anode wobbler's two sides" if test == "anode wobbler"
              else f"spot size {spots[0] + 1} (red) and spot size {spots[1] + 1} (blue)")
     # The beam's middle runs from the crossover through the condenser aperture's centre.
@@ -472,21 +559,24 @@ def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=Non
         results.append("Grey: the right gun.")
     close = (SPECIMEN_Z, ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
-    return sides_picture(right_sides[0][:2], traced, drawn_paths, show_answer, close, results,
-                         scales)
+    return sides_picture(right_parts, traced + right_traced, drawn_paths + right_drawn,
+                         show_answer, close, results, background)
 
 
-def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
-    """Return a PNG of the beam through the condenser aperture, CL3 below and above, and the scales.
+def aperture_picture(scope, cl3_step_dac, right_position, show_answer, background):
+    """Return a PNG of the beam through the aperture, CL3 below and above, and the background.
 
     A bundle of rays leaves the crossover. The rays that miss the hole stop there. ``cl3_step_dac``
     is how far CL3 goes each way, ``right_position`` the right Apt3 position (x, y).
     """
+    background = {} if background is None else background
     voltage_v = scope.beam_voltage_v()
     console = dict(scope.physical_setting().console)
     hole = console["CondenserAperture"][0]
-    paths, drawn_paths, centres, passed = [], [], [], []
-    for position in (console["CondenserAperture"][1:], right_position):
+
+    def sides_at(position):
+        """Return the parts, paths, paths to draw, centres and rays through, at ``position``."""
+        paths, drawn_paths, centres, passed = [], [], [], []
         for step in (-cl3_step_dac, cl3_step_dac):
             setting = console | {"CL3": console["CL3"] + step,
                                  "CondenserAperture": (hole, *position)}
@@ -506,6 +596,12 @@ def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
             drawn_paths.append(trace_with_lens_planes(column, with_mean))
             centres.append(position_at(*paths[-1], SPECIMEN_Z).mean())
             passed.append(through.sum())
+        return (column, rays), paths, drawn_paths, centres, passed
+
+    _, paths, drawn_paths, centres, passed = sides_at(console["CondenserAperture"][1:])
+    right_parts, right_paths, right_drawn, _, _ = kept_or_made(
+        background, "right sides", values_key(console, ("CondenserAperture",)) + repr(hole),
+        lambda: sides_at(right_position))
     move_nm = abs(centres[1] - centres[0]) * 1e9
     results = [
         f"Red: CL3 {cl3_step_dac} below its value, blue: above. The hole lets {passed[0]} and "
@@ -518,22 +614,24 @@ def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
     close = (SPECIMEN_Z, ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
     named = NAMED_PARTS + ("aperture",)
-    return sides_picture((column, rays), paths, drawn_paths, show_answer, close, results, scales,
-                         named, marks)
+    return sides_picture(right_parts, paths + right_paths, drawn_paths + right_drawn,
+                         show_answer, close, results, background, named, marks)
 
 
-def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
-    """Return a PNG of the beam's two line foci with CL3 below its value, and the scales.
+def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, background):
+    """Return a PNG of the beam's two line foci with CL3 below its value, and the background.
 
     A ring of rays finds the spot's long and short axes at the specimen. A fan along each axis is
     drawn in its own direction: red along one, blue along the other. They focus at two heights.
     """
+    background = {} if background is None else background
     voltage_v = scope.beam_voltage_v()
     console = dict(scope.physical_setting().console)
     console["CL3"] = console["CL3"] - cl3_under_dac
     angles = np.linspace(0, 2 * np.pi, 36, endpoint=False)
-    traced, drawn_paths, foci = [], [], []
-    for cls in (console["CLs"], right_cls):
+
+    def fans_with(cls):
+        """Return the parts, the paths, the paths to draw and the foci of both fans."""
         column, source_z, mean, covariance = column_to_specimen(scope, console | {"CLs": cls})
         spread = np.sqrt(covariance[2, 2])
         ring = mean + spread * np.column_stack(
@@ -542,6 +640,7 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
         at_specimen = np.column_stack(
             [position_at(*trace(column, rays, axis), SPECIMEN_Z) for axis in ("x_rot", "y_rot")])
         _, axes = np.linalg.eigh(np.cov(at_specimen.T))
+        traced, drawn_paths, foci = [], [], []
         for axis in axes.T:
             fan = mean + spread * np.outer([-1.0, 1.0, 0.0], [0, 0, *axis])
             rays = rays_from(source_z, fan, voltage_v)
@@ -556,6 +655,11 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
             # at the fan's focus.
             here = [line_at(z, along[:, k], SPECIMEN_Z) for k in range(2)]
             foci.append(SPECIMEN_Z - (here[0][0] - here[1][0]) / (here[0][1] - here[1][1]))
+        return (column, rays), traced, drawn_paths, foci
+
+    _, traced, drawn_paths, foci = fans_with(console["CLs"])
+    right_parts, right_traced, right_drawn, _ = kept_or_made(
+        background, "right sides", values_key(console, ("CLs",)), lambda: fans_with(right_cls))
     apart_um = abs(foci[0] - foci[1]) * DRAWING["Screen"] * 1e6
     results = [
         f"With CL3 {cl3_under_dac} below its value, the beam focuses along its two axes "
@@ -567,5 +671,5 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
     marks = [(0.0, foci[0], "tab:red"), (0.0, foci[1], "tab:blue")]
     close = (SPECIMEN_Z, STIGMATOR_ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * STIGMATOR_ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
-    return sides_picture((column, rays), traced, drawn_paths, show_answer, close, results, scales,
-                         marks=marks)
+    return sides_picture(right_parts, traced + right_traced, drawn_paths + right_drawn,
+                         show_answer, close, results, background, marks=marks)

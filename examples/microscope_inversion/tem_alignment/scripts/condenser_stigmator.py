@@ -43,12 +43,14 @@ from microscope_functions import (  # noqa: E402
     CENTRING_TRIAL_DAC,
     align_setting,
     beam_shape,
-    find_calibration_file,
     centre_beam,
+    check_beam_on_sightx,
     check_binning,
     cl3_from_below,
     enter_mode,
     find_beam,
+    find_calibration_file,
+    find_lost_beam,
     leave_mode,
     load_calibration,
     save_calibration,
@@ -63,6 +65,9 @@ monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10
 MAG = 0
 X50K_TO_X100K_SELECTORS = range(14, 18)
 CL3_STEP_DAC = 100
+
+LOST_BEAM_STEP_DAC = 50
+LOST_BEAM_RINGS = 6
 SPREAD_RMS_PX = 60
 LARGEST_CL3_STEPS = 30
 
@@ -92,6 +97,7 @@ def measure_centred_shape():
 
 
 check_binning(monitor)
+check_beam_on_sightx(monitor)
 values_at_start = read_values(monitor, VALUES_TO_RESET)
 cl3 = int(read_value(monitor, "lens.CL3"))
 mode_values = None
@@ -105,6 +111,7 @@ try:
         print(f"selector -> {selector}")
         set_value(monitor, "eos.current_mag_selector_id", selector)
         time.sleep(SETTLE_SELECTOR_S)
+        find_lost_beam(monitor, "CLA1", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S)
         centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
 
     while find_beam(take_frame(monitor))[2] < SPREAD_RMS_PX:

@@ -58,12 +58,19 @@ def check_binning(monitor):
         raise SystemExit(f"set the SightX binning to 4: the frames are {shape}, not {FRAME_SHAPE}")
 
 
-def beam_pixels(frame):
-    """Return the beam's pixels (signal above the background, zero elsewhere) and the frame's noise.
+def check_beam_on_sightx(monitor):
+    """Stop the script before it changes anything, when the SightX shows no beam and no beam edge.
 
-    A pixel is in the beam when it exceeds the median of the border by a fifth of the peak.
+    A beam spread over the whole SightX also shows no edge, because the border sets the background.
     """
-    border = np.concatenate(
+    if np.isnan(find_beam(take_frame(monitor))[2]):
+        raise SystemExit("the SightX shows no beam edge: bring the beam onto the SightX, spread "
+                         "less than the SightX, then run again")
+
+
+def border_pixels(frame):
+    """Return the pixels of the frame's border, BORDER_PX wide, as one array."""
+    return np.concatenate(
         [
             frame[:BORDER_PX].ravel(),
             frame[-BORDER_PX:].ravel(),
@@ -71,6 +78,14 @@ def beam_pixels(frame):
             frame[:, -BORDER_PX:].ravel(),
         ]
     )
+
+
+def beam_pixels(frame):
+    """Return the beam's pixels (signal above the background, zero elsewhere) and the frame's noise.
+
+    A pixel is in the beam when it exceeds the median of the border by a fifth of the peak.
+    """
+    border = border_pixels(frame)
     background = np.median(border)
     # 1.4826 times the median distance from the median is the standard deviation of normal noise.
     # A frame of whole counts with a flat border gives no width, so one count is the least.
@@ -742,27 +757,55 @@ def cl3_from_below(monitor, cl3_dac):
 # CONVERGE_STEP_DAC. On the simulated NEOARM the beam is smallest about 750 units below the table
 # at spot size 5. At spot size 1 it is smallest about 1600 units above. The values are choices.
 CONVERGE_FROM_DAC, CONVERGE_STEP_DAC = 1000, 250
+# The peak is the brightest pixel above the border's median. The beam has left the SightX when one
+# CL3 step drops the peak below this fraction of the peak before. A beam that only spreads dims by
+# less. On the simulated NEOARM the brightest pixel fell from 23726 to 117 when the beam left. The
+# value is a choice.
+LOST_PEAK_FRACTION = 0.05
 
 
-def converge_beam(monitor, table_cl3_dac, settle_s):
+def converge_beam(monitor, table_cl3_dac, settle_s, lost_beam_step_dac, lost_beam_rings):
     """Raise CL3 from below its spot table's value (DAC) until the beam is smallest. Return CL3.
 
-    The beam's lit pixels fall as CL3 rises towards the crossover, also while the edge cuts it. An
-    astigmatic beam is smallest as a line. CL3 stays at the value returned.
+    The lit pixels fall as CL3 rises to the crossover. When the beam leaves the SightX, CLA1 brings
+    it back (``lost_beam_step_dac``, ``lost_beam_rings``), and the step is measured again.
     """
-    cl3_dac = table_cl3_dac - CONVERGE_FROM_DAC
-    set_lens_from_below(monitor, "CL3", cl3_dac, settle_s)
-    lit_px = np.count_nonzero(beam_pixels(take_frame(monitor))[0])
-    while True:
-        # A rise of CL3 brings it to the new value from below.
+
+    def measure():
+        """Return the lit pixels, the border's median, the noise and the peak above the border."""
+        frame = take_frame(monitor)
+        beam, noise = beam_pixels(frame)
+        border = np.median(border_pixels(frame))
+        return np.count_nonzero(beam), border, noise, frame.max() - border
+
+    def raise_cl3():
         print(f"CL3 -> {cl3_dac + CONVERGE_STEP_DAC}")
         set_value(monitor, "lens.CL3", cl3_dac + CONVERGE_STEP_DAC)
         time.sleep(settle_s)
-        higher_lit_px = np.count_nonzero(beam_pixels(take_frame(monitor))[0])
-        if not higher_lit_px < lit_px:
+
+    cl3_dac = table_cl3_dac - CONVERGE_FROM_DAC
+    set_lens_from_below(monitor, "CL3", cl3_dac, settle_s)
+    lit_px, border, noise, peak = measure()
+    while True:
+        # A rise of CL3 brings it to the new value from below.
+        raise_cl3()
+        higher_lit_px, higher_border, higher_noise, higher_peak = measure()
+        # A beam that fills the frame lights its border, and the border then sets the background.
+        # It counts few lit pixels and a low peak, although it is larger.
+        fills_frame = higher_border > border + BEAM_CUT_NOISE * noise
+        if not fills_frame and higher_peak < LOST_PEAK_FRACTION * peak:
+            print("the beam left the SightX: CLA1 brings it back")
+            find_lost_beam(monitor, "CLA1", lost_beam_step_dac, lost_beam_rings, settle_s)
+            set_lens_from_below(monitor, "CL3", cl3_dac, settle_s)
+            lit_px, border, noise, peak = measure()
+            raise_cl3()
+            higher_lit_px, higher_border, higher_noise, higher_peak = measure()
+            fills_frame = higher_border > border + BEAM_CUT_NOISE * noise
+        if fills_frame or not higher_lit_px < lit_px:
             set_lens_from_below(monitor, "CL3", cl3_dac, settle_s)
             return cl3_dac
-        cl3_dac, lit_px = cl3_dac + CONVERGE_STEP_DAC, higher_lit_px
+        cl3_dac += CONVERGE_STEP_DAC
+        lit_px, border, noise, peak = higher_lit_px, higher_border, higher_noise, higher_peak
 
 
 def search_for_beam(monitor, setting, step_dac, max_rings, settle_s):
