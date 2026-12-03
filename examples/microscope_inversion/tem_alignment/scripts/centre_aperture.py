@@ -42,11 +42,13 @@ from microscope_functions import (  # noqa: E402
     CENTRING_TRIAL_DAC,
     align,
     centre_beam,
+    check_beam_on_sightx,
     check_binning,
     cl3_from_below,
     converge_beam,
     enter_mode,
     find_calibration_file,
+    find_lost_beam,
     leave_mode,
     load_calibration,
     save_calibration,
@@ -59,6 +61,9 @@ monitor = MicroscopeMonitor(adapter=adapter, rate_hz=1000.0 if SIMULATED else 10
 
 MAG = 0
 X50K_SELECTOR = 14
+
+LOST_BEAM_STEP_DAC = 50
+LOST_BEAM_RINGS = 6
 
 APT3_APPROACH_DAC = 50
 LARGEST_APT3 = 4095
@@ -76,6 +81,7 @@ VALUES_TO_RESET = (
     "apertures.position",
 )
 check_binning(monitor)
+check_beam_on_sightx(monitor)
 values_at_start = read_values(monitor, VALUES_TO_RESET)
 cl3 = int(read_value(monitor, "lens.CL3"))
 calibrations = find_calibration_file(SIMULATED)
@@ -90,7 +96,8 @@ try:
     aperture = read_value(monitor, "apertures.selected")
     print(f"aperture selected: {aperture}")
 
-    converge_beam(monitor, cl3, SETTLE_S)
+    converge_beam(monitor, cl3, SETTLE_S, LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS)
+    find_lost_beam(monitor, "CLA1", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S)
     centre_beam(monitor, "CLA1", CENTRING_TRIAL_DAC, SETTLE_S)
 
     calibration = align(

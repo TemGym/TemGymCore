@@ -145,7 +145,9 @@ try:
         print(f"spot size -> {spot + 1}")
         set_value(monitor, "eos.spot_size", spot)
         time.sleep(SETTLE_SELECTOR_S)
-        point_cl3_dac[spot] = converge_beam(monitor, table_cl3_dac[spot], SETTLE_S)
+        point_cl3_dac[spot] = converge_beam(
+            monitor, table_cl3_dac[spot], SETTLE_S, LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS
+        )
 
     go_to_spot(SPOT_1, point_cl3_dac[SPOT_1] - TILT_CL3_BELOW_POINT_DAC)
     for selector in range(X25K_SELECTOR, X50K_SELECTOR + 1):

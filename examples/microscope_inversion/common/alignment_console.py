@@ -9,6 +9,7 @@ you cannot see. "Run the script" runs the alignment's script from where you are.
 whether the alignment holds.
 """
 
+import asyncio
 import base64
 import contextlib
 import dataclasses
@@ -63,12 +64,25 @@ TRAIL = 0.6
 # While Automate runs, the screen shows each frame that the script takes and waits this long, so
 # that the eye can follow the steps. The value is a choice.
 AUTOMATE_PAUSE_S = 0.15
+# After a key press the console draws the rays and the values at once. It runs the test for the
+# SightX frames when no key has come for this long. The value is a choice.
+FRAMES_AFTER_S = 0.25
 # The script's last printed lines that the screen shows beside each frame.
 AUTOMATE_LINES = 14
 # The selectors that + and - can reach: in MAG (0) X8000 to X500k, in DIFF (4) 8 cm to 2 m.
 SELECTOR_RANGE = {0: (6, 24), 4: (0, 14)}
 # PyJEM counts the spot sizes from 0. The guide's spot size 1 is 0, and its spot size 5 is 4.
 SPOT_1, SPOT_5 = 0, 4
+# CLA1 looks for a beam that leaves the SightX while CL3 converges it. These are its step (DAC)
+# and its number of rings at X25k and X50k, as in gun_alignment.py and tilt_balance.py.
+LOST_BEAM_AT_X25K = (400, 6)
+LOST_BEAM_AT_X50K = (50, 6)
+# One notch of the mouse wheel changes CL3 by the first value, and by the second with Ctrl. The
+# scripts converge CL3 in steps of 250, so the small step is a choice well below that.
+CL3_WHEEL_DAC = (10, 100)
+# A browser reports one notch of a mouse wheel as about 100 px (Chrome, Firefox in pixel mode) or
+# 3 lines.
+WHEEL_NOTCH_PX = 100
 # The condenser stigmator's test takes CL3 this far below and above its value, as the script does.
 STIGMATOR_CL3_DAC = (500, 300)
 # The gun tilt's test sets CL3 this far below the value where the spot-1 beam is smallest, as
@@ -80,8 +94,9 @@ TILT_CL3_BELOW_POINT_DAC = 600
 class Test:
     """One test that the console repeats after each change, such as the Tilt X wobbler.
 
-    ``frames()`` gives the SightX frames of one cycle, ``picture(show_answer, scales)`` the ray
-    view. The arrow keys change ``setting``. ``centre_at`` holds values set while centring.
+    ``frames()`` gives the SightX frames of one cycle. ``picture(show_answer, kept)`` gives the ray
+    view and what to keep for its next call: its scales, or its drawing that stays. The arrow keys
+    change ``setting``. ``centre_at`` holds values set while centring.
     """
 
     name: str
@@ -106,6 +121,8 @@ class Alignment:
     ``screen_mark()`` gives a place (row, column) of the frame that the screen marks with a cross.
     ``after_automate()`` runs after the script that Automate starts. ``scripts`` maps a button's
     label to a further script, which the button runs as Automate runs its own.
+    ``cl3_wheel_dac`` holds a small and a large change of CL3. The mouse wheel over the picture
+    changes CL3 by the small change per notch, and by the large change with Ctrl.
     """
 
     mode: int
@@ -126,6 +143,7 @@ class Alignment:
     stem: bool = False
     screen_mark: Callable = None
     after_automate: Callable = None
+    cl3_wheel_dac: tuple = None
     scripts: dict = dataclasses.field(default_factory=dict)
 
 
@@ -194,21 +212,51 @@ def balance(scope, monitor, state, name, wobbler, centring, mode, selector, cent
             setting=setting,
             frames=lambda direction=direction: wobble_frames(
                 monitor, wobbler, state["amplitude"] * direction),
-            picture=lambda show, scales, direction=direction, axis=axis: (ray_views.pivot_picture(
-                scope, name, wobbler, state["amplitude"] * direction, f"{axis}_rot",
-                tuple(float(v) for v in right), show), None),
+            picture=lambda show, background, direction=direction, axis=axis: (
+                ray_views.pivot_picture(
+                    scope, name, wobbler, state["amplitude"] * direction, f"{axis}_rot",
+                    tuple(float(v) for v in right), show, background)),
         ))
     return Alignment(
         mode=mode, selector=selector, settings={setting: f"deflectors.{name}"},
         right={f"deflectors.{name}": tuple(int(v) for v in right)}, misalign_dac=1000,
         step_dac=(10, 100), centring=centring, centring_dac=centring_dac, tests=tests,
+        rays_beside=True,
     )
 
 
 def tilt_balance(scope, monitor, state):
-    """Return the tilt balance: CLA2 wobbles at X200k in MAG, and CLA1 centres the beam."""
+    """Return the tilt balance: CLA2 wobbles at X200k in MAG, and CLA1 centres the beam.
+
+    As in alignment.ipynb before this step, the gun, the aperture and both stigmators are right.
+    As in tilt_balance.py, CL3 converges the beam at X50k and the magnification goes up to X200k.
+    """
     state["amplitude"] = 2000
-    return balance(scope, monitor, state, "TiltBal", "CLA2", "CLA1", 0, 20, 20)
+    scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
+    set_value(monitor, "apertures.position", right_aperture_position())
+    for name in ("CLs", "OLs"):
+        right = np.array(ALIGNED[name]) + np.array(HIDDEN["stigmator_error_dac"][name])
+        set_value(monitor, f"deflectors.{name}", tuple(int(v) for v in right))
+    set_value(monitor, "eos.function_mode", 0)
+    set_value(monitor, "eos.current_mag_selector_id", 14)
+    table_cl3_dac = int(read_value(monitor, "lens.CL3"))
+
+    def centre_with_cla1():
+        if np.isnan(microscope_functions.find_beam(jemwrap.control.take_frame(monitor))[0]):
+            microscope_functions.find_lost_beam(
+                monitor, "CLA1", 50, 6, 0.0, microscope_functions.CENTRING_TRIAL_DAC)
+        microscope_functions.centre_beam(
+            monitor, "CLA1", microscope_functions.CENTRING_TRIAL_DAC, 0.0)
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        microscope_functions.converge_beam(monitor, table_cl3_dac, 0.0, *LOST_BEAM_AT_X50K)
+        centre_with_cla1()
+        for selector in range(15, 21):
+            set_value(monitor, "eos.current_mag_selector_id", selector)
+            centre_with_cla1()
+    alignment = balance(scope, monitor, state, "TiltBal", "CLA2", "CLA1", 0, 20, 20)
+
+    return dataclasses.replace(alignment, cl3_wheel_dac=CL3_WHEEL_DAC)
 
 
 def shift_balance(scope, monitor, state):
@@ -234,7 +282,7 @@ def gun(scope, monitor, state):
         for size in (SPOT_5, SPOT_1):
             set_value(monitor, "eos.spot_size", size)
             point_cl3_dac[size] = microscope_functions.converge_beam(
-                monitor, table_cl3_dac[size], 0.0)
+                monitor, table_cl3_dac[size], 0.0, *LOST_BEAM_AT_X25K)
     tilt_cl3_dac = point_cl3_dac[SPOT_1] - TILT_CL3_BELOW_POINT_DAC
 
     def spot(size, cl3_dac):
@@ -252,15 +300,15 @@ def gun(scope, monitor, state):
     tests = [
         Test(name="the anode wobbler at spot size 1", setting="GUN TILT (GunA2)",
              frames=anode_test_frames,
-             picture=lambda show, scales: ray_views.gun_picture(
-                 scope, "anode wobbler", right_console, show, scales),
+             picture=lambda show, kept: ray_views.gun_picture(
+                 scope, "anode wobbler", right_console, show, kept),
              centre_at={"eos.spot_size": SPOT_1, "lens.CL3": tilt_cl3_dac}),
         Test(name="spot size 5 (centred) and spot size 1", setting="GUN SHIFT (GunA1)",
              frames=lambda: two_settings_frames(
                  monitor, spot(SPOT_5, point_cl3_dac[SPOT_5]),
                  spot(SPOT_1, point_cl3_dac[SPOT_1]), spot(SPOT_1, point_cl3_dac[SPOT_1])),
-             picture=lambda show, scales: ray_views.gun_picture(
-                 scope, "spot sizes", right_console, show, scales, point_cl3_dac),
+             picture=lambda show, kept: ray_views.gun_picture(
+                 scope, "spot sizes", right_console, show, kept, point_cl3_dac),
              centre_at={"eos.spot_size": SPOT_5, "lens.CL3": point_cl3_dac[SPOT_5]}),
     ]
     spot(SPOT_1, tilt_cl3_dac)()
@@ -272,26 +320,31 @@ def gun(scope, monitor, state):
     )
 
 
+def right_aperture_position():
+    """Return the Apt3 position (x, y) that puts the aperture's centre on the column's axis."""
+    # The aperture's centre is on the axis here (simulated_neoarm.condenser_aperture).
+    return tuple(
+        int(round(2048 - offset / HIDDEN["condenser_aperture_m_per_dac"]))
+        for offset in HIDDEN["condenser_aperture_offset_m"]
+    )
+
+
 def condenser_aperture(scope, monitor, state):
     """Return the aperture centring: CL3 through its crossover at X50k, with the 100 um hole."""
     # The operator has aligned the gun, as before the aperture in alignment.ipynb.
     scope.deflectors.update({name: list(value) for name, value in GUN_RIGHT.items()})
-    # The aperture's centre is on the axis here (simulated_neoarm.condenser_aperture).
-    right = tuple(
-        int(round(2048 - offset / HIDDEN["condenser_aperture_m_per_dac"]))
-        for offset in HIDDEN["condenser_aperture_offset_m"]
-    )
+    right = right_aperture_position()
     tests = [Test(
         name=f"CL3 {CROSSOVER_SPREAD_DAC} below and above its value",
         setting="CONDENSER APERTURE",
         frames=lambda: cl3_frames(monitor, CROSSOVER_SPREAD_DAC, CROSSOVER_SPREAD_DAC),
-        picture=lambda show, scales: ray_views.aperture_picture(
-            scope, CROSSOVER_SPREAD_DAC, right, show, scales),
+        picture=lambda show, kept: ray_views.aperture_picture(
+            scope, CROSSOVER_SPREAD_DAC, right, show, kept),
     )]
     return Alignment(
         mode=0, selector=14, settings={"CONDENSER APERTURE": "apertures.position"},
         right={"apertures.position": right}, misalign_dac=150, step_dac=(10, 50),
-        centring="CLA1", centring_dac=20, tests=tests,
+        centring="CLA1", centring_dac=20, tests=tests, cl3_wheel_dac=CL3_WHEEL_DAC,
         notes=lambda: ["The right aperture is on the column's axis. The",
                        "script ends about 40 units away, on CL3's axis."],
     )
@@ -311,13 +364,13 @@ def condenser_stigmator(scope, monitor, state):
         name=f"CL3 {below_dac} below and {above_dac} above its value",
         setting="COND STIG (CLs)",
         frames=lambda: cl3_frames(monitor, below_dac, above_dac),
-        picture=lambda show, scales: ray_views.stigmator_picture(
-            scope, below_dac, right, show, scales),
+        picture=lambda show, kept: ray_views.stigmator_picture(
+            scope, below_dac, right, show, kept),
     )]
     return Alignment(
         mode=0, selector=17, settings={"COND STIG (CLs)": "deflectors.CLs"},
         right={"deflectors.CLs": right}, misalign_dac=1500, step_dac=(50, 500), centring="CLA1",
-        centring_dac=20, tests=tests,
+        centring_dac=20, tests=tests, cl3_wheel_dac=CL3_WHEEL_DAC,
     )
 
 
@@ -996,7 +1049,7 @@ def spot_alignment(scope, monitor, state):
         for spot in range(5):
             set_value(monitor, "eos.spot_size", spot)
             point_cl3_dac[spot] = microscope_functions.converge_beam(
-                monitor, table_cl3_dac[spot], 0.0)
+                monitor, table_cl3_dac[spot], 0.0, *LOST_BEAM_AT_X25K)
 
     def go_to(spot):
         """Return a function that sets the spot size, then CL3 from below to its point."""
@@ -1017,8 +1070,8 @@ def spot_alignment(scope, monitor, state):
     tests = [
         Test(name=f"spot size {spot + 1} against 3", setting="SPOT ALIGN (SpotA)",
              frames=lambda spot=spot: frames_against_reference(spot),
-             picture=lambda show, scales, spot=spot: ray_views.gun_picture(
-                 scope, "spot sizes", {}, False, scales, point_cl3_dac, (REFERENCE_SPOT, spot)),
+             picture=lambda show, kept, spot=spot: ray_views.gun_picture(
+                 scope, "spot sizes", {}, False, kept, point_cl3_dac, (REFERENCE_SPOT, spot)),
              centre_at={"eos.spot_size": REFERENCE_SPOT, "lens.CL3": point_cl3_dac[REFERENCE_SPOT]})
         for spot in SPOTS_TO_ALIGN
     ]
@@ -1055,6 +1108,9 @@ MARK_COLOUR = (255, 140, 0)
 
 def marked(grey, mark):
     """Return the 8-bit frame ``grey`` as a colour image, with a cross at ``mark`` (row, column)."""
+    if mark is None:
+        # A grey image is saved to a GIF with a grey palette, which is faster than colours.
+        return Image.fromarray(grey)
     picture = np.repeat(grey[..., None], 3, axis=-1)
     if mark is not None:
         row, column = (int(round(v)) for v in mark)
@@ -1103,7 +1159,7 @@ def open_console(script, name, condenser_hole=1):
         ),
         rate_hz=1000.0,
     )
-    state = dict(test=0, show_answer=False, scales={})
+    state = dict(test=0, show_answer=False, ray_views_kept={})
     # Every console starts in TEM mode, as after the STEM console in the same kernel. jemwrap cannot
     # switch between TEM and STEM, so the console sets the simulated NEOARM itself, as the operator.
     scope.tem_stem = 0
@@ -1197,13 +1253,13 @@ def open_console(script, name, condenser_hole=1):
     def show_rays():
         """Draw the test's two sides through the simulated column. Its scales stay fixed."""
         key = (state["test"], state.get("amplitude"))
-        png, scales = test().picture(state["show_answer"], state["scales"].get(key))
-        state["scales"][key] = scales
+        png, kept = test().picture(state["show_answer"], state["ray_views_kept"].get(key))
+        state["ray_views_kept"][key] = kept
         encoded = base64.b64encode(png).decode()
         width = 560 if alignment.rays_beside else 800
         rays.value = f'<img src="data:image/png;base64,{encoded}" width="{width}">'
 
-    def show():
+    def show_frames():
         """Run the test once and send its frames to the screen as a looping picture."""
         with contextlib.redirect_stdout(io.StringIO()):
             frames = test().frames()
@@ -1213,7 +1269,48 @@ def open_console(script, name, condenser_hole=1):
         encoded = base64.b64encode(looping_picture(frames, mark)).decode()
         screen.value = f'<img src="data:image/gif;base64,{encoded}" width="479">'
         values.value = f"<pre>{values_lines()}</pre>"
+
+    def show():
+        """Show the frames, the values and the rays."""
+        show_frames()
         show_rays()
+
+    waiting = {"rays": None, "frames": None}
+
+    def show_rays_now():
+        """Draw the rays and the values. An error shows under the controls."""
+        waiting["rays"] = None
+        with printed:
+            values.value = f"<pre>{values_lines()}\n\nthe SightX follows when you pause</pre>"
+            show_rays()
+        # A ray view can take longer to draw than FRAMES_AFTER_S. The pause counts from its end,
+        # so that the SightX does not follow every key of a held arrow.
+        if waiting["frames"] is not None:
+            waiting["frames"].cancel()
+            waiting["frames"] = asyncio.get_running_loop().call_later(
+                FRAMES_AFTER_S, show_frames_now)
+
+    def show_frames_now():
+        """Show the frames. An error shows under the controls."""
+        waiting["frames"] = None
+        with printed:
+            show_frames()
+
+    def show_soon():
+        """Draw the rays and the values after the key presses that have come in, and the frames
+        when no key has come for FRAMES_AFTER_S. Key presses that come in while a picture is
+        drawn change the settings only, so the next picture shows the latest settings.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            show()
+            return
+        if waiting["rays"] is None:
+            waiting["rays"] = loop.call_soon(show_rays_now)
+        if waiting["frames"] is not None:
+            waiting["frames"].cancel()
+        waiting["frames"] = loop.call_later(FRAMES_AFTER_S, show_frames_now)
 
     def change_setting(setting, direction, units):
         """Change ``setting`` (a jemwrap name) by ``units`` along ``direction`` (X or Y)."""
@@ -1344,6 +1441,8 @@ def open_console(script, name, condenser_hole=1):
         # At the microscope a script starts with CL3 under the console's control. The tests hold
         # CL3 under free lens control, so the console lets go of it first. The spot table then
         # sets CL3 again, and the gun script can read the table's values.
+        if alignment.cl3_wheel_dac:
+            cl3_before_script_dac = int(read_value(monitor, "lens.CL3"))
         scope.flc_switch["CL3"] = 0
         try:
             namespace = {"__file__": str(script_to_run), "__name__": "__main__"}
@@ -1353,6 +1452,9 @@ def open_console(script, name, condenser_hole=1):
         finally:
             jemwrap.control.take_frame = microscope_functions.take_frame = take_frame
             jemwrap.control.take_adf1_frame = take_adf1_frame
+            if alignment.cl3_wheel_dac:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    set_lens_from_below(monitor, "CL3", cl3_before_script_dac, 0.0)
             if alignment.after_automate:
                 alignment.after_automate()
             with printed:
@@ -1368,6 +1470,15 @@ def open_console(script, name, condenser_hole=1):
         rest = read(f"deflectors.{state['wobbler']}")
         largest = int(min(rest.min(), 65535 - rest.max()))
         state["amplitude"] = int(np.clip(state["amplitude"] * factor, 1, largest))
+
+    def change_cl3(change_dac):
+        """Change CL3 by ``change_dac``, so that CL3 always comes to its value from below."""
+        cl3_dac = int(read_value(monitor, "lens.CL3")) + change_dac
+        if change_dac < 0:
+            with contextlib.redirect_stdout(io.StringIO()):
+                set_lens_from_below(monitor, "CL3", cl3_dac, 0.0)
+        else:
+            set_value(monitor, "lens.CL3", cl3_dac)
 
     def toggle_answer():
         state["show_answer"] = not state["show_answer"]
@@ -1410,10 +1521,34 @@ def open_console(script, name, condenser_hole=1):
             change_selector(-1)
         else:
             return
-        show()
+        show_soon()
 
-    keys = Event(source=screen, watched_events=["keydown"], prevent_default_action=True)
-    keys.on_dom_event(on_key)
+    wheel = {"turned_px": 0.0}
+
+    def on_wheel(event):
+        """Change CL3 by one step per wheel notch, up when the wheel turns away from the user.
+
+        A trackpad sends many small turns, so the turns add up to whole notches.
+        """
+        px_per_line = 100 / 3 if event.get("deltaMode") == 1 else 1.0
+        wheel["turned_px"] -= event.get("deltaY", 0) * px_per_line
+        notches = int(wheel["turned_px"] / WHEEL_NOTCH_PX)
+        if notches == 0:
+            return
+        wheel["turned_px"] -= notches * WHEEL_NOTCH_PX
+        small, large = alignment.cl3_wheel_dac
+        change_cl3(notches * (large if event.get("ctrlKey") else small))
+        show_soon()
+
+    def on_event(event):
+        if event.get("type") == "wheel":
+            on_wheel(event)
+        else:
+            on_key(event)
+
+    watched = ["keydown", "wheel"] if alignment.cl3_wheel_dac else ["keydown"]
+    keys = Event(source=screen, watched_events=watched, prevent_default_action=True)
+    keys.on_dom_event(on_event)
 
     rows = []
     misalign_buttons = [button("Misalign", misalign)] if alignment.right else []
@@ -1430,9 +1565,11 @@ def open_console(script, name, condenser_hole=1):
           for label, path in alignment.scripts.items()],
     ]))
     rows.append(("Check", [button("Check", check)]))
-    rows.append(("", [ipywidgets.Label(
-        "Keys over the picture: arrows change the setting, Shift the beam shift, Ctrl a large "
-        "step, T the test, + and - the magnification, [ and ] the wobble.")]))
+    keys_text = ("Keys over the picture: arrows change the setting, Shift the beam shift, Ctrl a "
+                 "large step, T the test, + and - the magnification, [ and ] the wobble.")
+    if alignment.cl3_wheel_dac:
+        keys_text += " The mouse wheel changes CL3, with Ctrl in large steps."
+    rows.append(("", [ipywidgets.Label(keys_text)]))
     label_width = ipywidgets.Layout(width="220px")
     controls = ipywidgets.VBox(
         [ipywidgets.HBox([ipywidgets.Label(label, layout=label_width), *row])

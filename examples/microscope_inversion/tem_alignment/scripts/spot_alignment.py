@@ -117,7 +117,9 @@ try:
         print(f"spot size -> {spot + 1}")
         set_value(monitor, "eos.spot_size", spot)
         time.sleep(SETTLE_SELECTOR_S)
-        point_cl3_dac[spot] = converge_beam(monitor, table_cl3_dac[spot], SETTLE_S)
+        point_cl3_dac[spot] = converge_beam(
+            monitor, table_cl3_dac[spot], SETTLE_S, LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS
+        )
 
     go_to_spot(REFERENCE_SPOT)
     find_lost_beam(monitor, "CLA1", LOST_BEAM_STEP_DAC, LOST_BEAM_RINGS, SETTLE_S)
