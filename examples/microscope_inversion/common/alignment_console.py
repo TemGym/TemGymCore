@@ -5,7 +5,8 @@ change the console runs the alignment's test once: a wobble, the anode wobbler, 
 size, or CL3 through its crossover. It sends the frames as a looping picture, which the notebook
 plays by itself, with a faint trail as on a phosphor screen. Under the controls TemGym draws the
 test's two sides through the column (ray_views.py). "Misalign" puts the settings off by amounts
-you cannot see, and "Automate" runs the alignment's script from where you are.
+you cannot see. "Run the script" runs the alignment's script from where you are. "Check" says
+whether the alignment holds.
 """
 
 import base64
@@ -1246,20 +1247,59 @@ def open_console(script, name, condenser_hole=1):
         between_px = np.linalg.norm(centres_px[:, None] - centres_px[None], axis=-1)
         return float(np.nanmax(between_px)) if np.isfinite(between_px).any() else np.nan
 
-    def check():
-        """Print how far the test moves the beam now, and right after Misalign, beside the settings'
-        distance from their right values."""
+    def swing_with_right_values_px():
+        """Return the test's swing with each setting at its right value, then put all back."""
+        centring = f"deflectors.{alignment.centring}"
+        now = {key: read_value(monitor, key) for key in [*alignment.right, centring]}
+        for setting, right in alignment.right.items():
+            put(setting, np.atleast_1d(np.array(right)))
+        centre_beam_again()
         swing_px = beam_swing_px()
-        lines = [f"test {test().name}: the beam moves {swing_px:.1f} px on the SightX now"
-                 if np.isfinite(swing_px) else f"test {test().name}: the beam is off the SightX"]
-        if np.isfinite(state.get("swing_after_misalign_px", np.nan)):
-            lines[0] += f", {state['swing_after_misalign_px']:.1f} px right after Misalign"
+        for setting, value in now.items():
+            set_value(monitor, setting, value)
+        return swing_px
+
+    def check(append=False):
+        """Say whether the alignment holds for every test. Compare each test's swing with its
+        swing at the right values. The swing after Misalign is that of the chosen test.
+        """
+        limit_px = microscope_functions.GOOD_ENOUGH_PX
+        chosen = state["test"]
+        lines, all_aligned = [], True
+        for index, each in enumerate(alignment.tests):
+            state["test"] = index
+            # The script sets the centring deflector back to its start. The beam is centred again.
+            centre_beam_again()
+            swing_px = beam_swing_px()
+            line = f"{each.name}: the beam moves {swing_px:.1f} px on the SightX"
+            if not np.isfinite(swing_px):
+                line = f"{each.name}: the beam is off the SightX"
+            if index == chosen and np.isfinite(state.get("swing_after_misalign_px", np.nan)):
+                line += f" (after Misalign {state['swing_after_misalign_px']:.1f} px)"
+            if alignment.right:
+                at_right_px = swing_with_right_values_px()
+                aligned = np.isfinite(swing_px) and swing_px - at_right_px < limit_px
+                all_aligned &= aligned
+                line += (f"; with the right values {at_right_px:.1f} px. "
+                         + ("aligned" if aligned else "NOT aligned"))
+            lines.append(line)
+        state["test"] = chosen
+        if alignment.right:
+            lines.append(("ALIGNED" if all_aligned else "NOT ALIGNED")
+                         + f": every test moves the beam less than {limit_px} px more than it does "
+                         "with the right values.")
         for label, setting in alignment.settings.items():
             right = np.atleast_1d(np.array(alignment.right.get(setting, read(setting))))
             lines.append(f"{label} is off by {as_text(read(setting) - right)} units")
         with printed:
-            printed.clear_output()
+            if not append:
+                printed.clear_output()
             print("\n".join(lines))
+
+    def run_script():
+        """Run the script, then check the alignment."""
+        automate()
+        check(append=True)
 
     def show_still(frame, lines, with_mark=True):
         """Show one frame on the screen, with the script's last ``lines`` beside it.
@@ -1344,8 +1384,8 @@ def open_console(script, name, condenser_hole=1):
         return widget
 
     # The arrow keys, while the mouse is over the picture: the test's setting, or with Shift the
-    # centring deflector. T changes the test, + and - the magnification or camera length, [ and ] the
-    # wobble. Ctrl makes the step large.
+    # centring deflector. T changes the test, + and - the magnification or camera length, [ and ]
+    # the wobble. Ctrl makes the step large.
     arrows = {"ArrowLeft": (X, -1), "ArrowRight": (X, 1), "ArrowDown": (Y, -1),
               "ArrowUp": (Y, 1)}
 
@@ -1376,22 +1416,23 @@ def open_console(script, name, condenser_hole=1):
     keys.on_dom_event(on_key)
 
     rows = []
-    if alignment.centres_beam:
-        rows.append(("", [button("centre the beam", centre_beam_again)]))
+    misalign_buttons = [button("Misalign", misalign)] if alignment.right else []
+    practise = [*misalign_buttons, button("show the answer", toggle_answer)]
     if alignment.buttons:
-        rows.append(("", [button(label, action) for label, action in alignment.buttons()]))
-    if alignment.scripts:
-        rows.append(("", [button(label, lambda path=path: automate(path))
-                          for label, path in alignment.scripts.items()]))
+        practise += [button(label, action) for label, action in alignment.buttons()]
+    rows.append(("Practise", practise))
     if len(alignment.tests) > 1:
         rows.append(("test", [button(each.name, lambda index=index: choose_test(index))
                               for index, each in enumerate(alignment.tests)]))
-    misalign_buttons = [button("Misalign", misalign)] if alignment.right else []
-    rows.append(("", [*misalign_buttons, button("Automate", automate), button("Check", check),
-                      button("show the answer", toggle_answer)]))
+    rows.append(("Automate", [
+        button("Run the script", run_script),
+        *[button(label, lambda path=path: automate(path))
+          for label, path in alignment.scripts.items()],
+    ]))
+    rows.append(("Check", [button("Check", check)]))
     rows.append(("", [ipywidgets.Label(
-        "Keys over the picture: arrows change the setting, Shift the beam shift, Ctrl a large step, "
-        "T the test, + and - the magnification, [ and ] the wobble.")]))
+        "Keys over the picture: arrows change the setting, Shift the beam shift, Ctrl a large "
+        "step, T the test, + and - the magnification, [ and ] the wobble.")]))
     label_width = ipywidgets.Layout(width="220px")
     controls = ipywidgets.VBox(
         [ipywidgets.HBox([ipywidgets.Label(label, layout=label_width), *row])
