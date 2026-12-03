@@ -9,28 +9,36 @@ in `design/examples.md`, and the record of how this version was built in
 
 ## What is in this folder
 
-- `scripts/`: every script that runs at the microscope, the functions they share
-  (`microscope_functions.py`), the simulated NEOARM (`simulated_neoarm.py`, with
-  `neoarm_truth.json`), and the two fits of the start values (`fit_condenser.py`,
-  `fit_projector_lenses.py`).
-- `notebooks/`: notebook 1 (`neoarm_model.ipynb`), notebook 2 (`neoarm_fit.ipynb`),
-  `alignment.ipynb`, and one practice notebook per alignment (`alignment_gun.ipynb`,
-  `alignment_condenser_aperture.ipynb`, `alignment_condenser_stigmator.ipynb`,
-  `alignment_tilt_balance.ipynb`, `alignment_shift_balance.ipynb`, `alignment_diff_focus.ipynb`,
-  `alignment_spot_alignment.ipynb`). Their console is
-  `alignment_console.py`, its ray views `ray_views.py`. The checks of the balance scripts are in
-  `notebooks/checks/`.
-- `recordings/`: the small tables that the fits read. The console's lens tables of 2026-11-17
+- `tem_alignment/`: the alignment of the TEM. Its `scripts/` run at the microscope
+  (`gun_alignment.py`, `centre_aperture.py`, `condenser_stigmator.py`, `spot_alignment.py`,
+  `tilt_balance.py`, `shift_balance.py`, `diff_focus.py`, `ht_centre.py`, and `align_all.py`
+  that runs them in the guide's order). Its `notebooks/` hold `alignment.ipynb`, and in
+  `practice/` one practice notebook per alignment (`alignment_gun.ipynb`, `alignment_condenser_aperture.ipynb`,
+  `alignment_condenser_stigmator.ipynb`, `alignment_tilt_balance.ipynb`,
+  `alignment_shift_balance.ipynb`, `alignment_diff_focus.ipynb`,
+  `alignment_spot_alignment.ipynb`). `checks/balance_versions.ipynb` checks the two balance
+  scripts on six versions of how a balance acts.
+- `precession_alignment/`: the calibration of CLA2 (BEAM TILT) with CLA1 and PLA for precession.
+  Its `scripts/` are `calibrate_cla2_tilt.py`, `calibrate_cla2_to_cla1.py` and `calibrate_cla2_to_pla.py` measure
+  it, and `tilt_in_a_circle.py` checks it. Each has its notebook in `notebooks/`.
+- `common/`: what both alignments use. The functions that the scripts share
+  (`microscope_functions.py`), the simulated NEOARM (`simulated_neoarm.py`), the beam
+  centring (`centre_beam.py`), the practice console (`alignment_console.py`) and its ray views
+  (`ray_views.py`).
+- `fitting/`: the model of the NEOARM and its fit. Notebook 1 (`neoarm_model.ipynb`) and
+  notebook 2 (`neoarm_fit.ipynb`). The recording scripts (`record_lens_changes.py`,
+  `record_rulers.py`, `record_balance_law.py` with `balance_law.ipynb`) and the two fits of the
+  start values (`fit_condenser.py`, `fit_projector_lenses.py`). `recordings/` holds the small
+  tables that the fits read: the console's lens tables of 2026-11-17
   (`console_tables_2026-11-17.json`), the real recordings of 2026-11-10 that set the start
-  values, and the simulated recording that notebook 2 fits.
-- `neoarm_column_diagram.json`: the positions of the column's parts, read from the
-  engineering drawing.
-- `condenser.json` and `projector_lenses.json`: the start values that `fit_condenser.py` and
-  `fit_projector_lenses.py` write. Notebook 2 starts from them, as from the
-  estimates of the first day at the real NEOARM.
-- `neoarm_fit.json` and `neoarm_response.json`: what notebook 2 writes.
-- `output/` (frames that the scripts save) and `data/` (the real frames and zips of the
-  sessions of 2026-11-10 to 2026-11-18) are kept on this disk only. Git ignores both.
+  values, and the simulated recording that notebook 2 fits. The json files are
+  `neoarm_column_diagram.json` (the positions of the column's parts, read from the engineering
+  drawing), `condenser.json` and `projector_lenses.json` (the start values that the two fits
+  write), `neoarm_fit.json` and `neoarm_response.json` (what notebook 2 writes) and
+  `neoarm_truth.json` (what notebook 1 writes, for the simulated NEOARM).
+- `output/` in each of the three folders (frames that the scripts save) and `data/` (the real
+  frames and zips of the sessions of 2026-11-10 to 2026-11-18) are kept on this disk only. Git
+  ignores them.
 
 The earlier version of this folder (the predictor and two-camera notebooks, the
 `at_the_microscope/` scripts) and `examples/virtual_neoarm/` were removed on 2026-11-24. Git
@@ -38,20 +46,22 @@ history keeps them.
 
 ## Before you start
 
-- Run the scripts from `scripts/` and the notebooks from `notebooks/`, with the repository's
-  Python environment (`../../../.venv`). They read the recordings and json files from this
-  folder.
-- The scripts talk to the microscope through jemwrap (`../../../jemwrap/src`), which spaces every
+- Run each script in its `scripts/` folder and each notebook in its `notebooks/` folder, with the
+  repository's Python environment (`../../../../.venv` from a script). The notebooks of
+  `tem_alignment/notebooks/practice/` and `checks/` are one folder deeper. Each script finds
+  `common/` by itself. The scripts and notebooks of `fitting/` sit together and read the recordings
+  and json files beside them.
+- The scripts talk to the microscope through jemwrap (`../../../../jemwrap/src`), which spaces every
   call to the microscope and refuses values that a script must not change.
 - Each script has `SIMULATED = True` at the top. Then `import PyJEM` finds the simulated NEOARM of
   `simulated_neoarm.py`, a microscope that hides its own numbers, and nothing touches a real
   instrument. At the microscope the switch is `False`; nothing else changes.
 - A rehearsal (a run on the simulated NEOARM) runs on the CPU: put `JAX_PLATFORMS=cpu` in front
-  of `python`, for example `JAX_PLATFORMS=cpu ../../../.venv/bin/python centre_beam.py`. JAX uses
-  every core it finds. On the 2026-12-01 machine `centre_beam.py` took seconds,
+  of `python`, for example `JAX_PLATFORMS=cpu ../../../../.venv/bin/python gun_alignment.py` in
+  `tem_alignment/scripts/`. JAX uses every core it finds. On the 2026-12-01 machine `centre_beam.py` took seconds,
   `tilt_balance.py` about 30 s and `shift_balance.py` under a minute. The fit of
   notebook 2 runs best on a GPU (about 5 minutes there).
-- The notebooks open in Jupyter with the kernel of `../../../.venv`; the `.ipynb` files hold the
+- The notebooks open in Jupyter with the kernel of the repository's `.venv`; the `.ipynb` files hold the
   outputs of their last run, so they can be read without running them.
 - The simulated NEOARM can hold a specimen: `install_simulated_neoarm(specimen=CROSS_GRATING)`
   shows its shadow (rays), and `wave_beamlets=127` images it with one coherent Gaussian beam
@@ -96,7 +106,7 @@ with no model. Then the recording and the fit give a predictor of the microscope
    the error, a first step of 1 DAC unit doubles until the response changes clearly, a 3 x 3 grid
    of the setting and a fit give the setting where the response is zero, and a finer grid follows
    until what is left lies within 3 px (`GOOD_ENOUGH_PX`). The scales and the fitted matrix
-   go to `scripts/output/alignment_calibration.json`; with it, later runs take one to three
+   go to `tem_alignment/output/alignment_calibration.json`; with it, later runs take one to three
    measurements instead of a grid. `tilt_balance.py`, `shift_balance.py` and
    `centre_aperture.py` call `align`, which
    builds the measurement and calls `align_setting`. It perturbs a second setting (CLA2, or CL3
@@ -159,15 +169,15 @@ with no model. Then the recording and the fit give a predictor of the microscope
 
 - `neoarm_model.ipynb` (notebook 1): the ground truth of the rehearsal, our best guess of the
   real NEOARM. Its lenses are pole-piece lenses, fitted to the console's labels, with positions
-  moved within a column's tolerances. It writes `scripts/neoarm_truth.json`, which the simulated
+  moved within a column's tolerances. It writes `fitting/neoarm_truth.json`, which the simulated
   NEOARM reads. Notebook 2 never reads it.
 - `alignment_<name>.ipynb`: one alignment each, for the gun, the condenser aperture, the condenser
   stigmator and the two balances. Each shows the script and the functions it calls. Then a console
   shows the simulated SightX with the test running, and the DAC values. It has keys and buttons for
   a person, Misalign, Automate (the script, frame by frame) and a TemGym ray view of the test.
-- `checks/balance_versions.ipynb`: the two balance scripts on six versions of how the balance acts.
+- `tem_alignment/notebooks/checks/balance_versions.ipynb`: the two balance scripts on six versions of how the balance acts.
   No source says how the NEOARM's balance acts with the wobbler off (E29).
-- `record_balance_law.py` and `checks/balance_law.ipynb`: a recording of about 60 frames that steps
+- `fitting/record_balance_law.py` and `fitting/balance_law.ipynb`: a recording of about 60 frames that steps
   TiltBal at X200k and ShiftBal at 150 cm, and the notebook that names the simulated version
   closest to it.
 - `calibrate_cla2_tilt.py` and `calibrate_cla2_tilt.ipynb`: the beam tilt of CLA2 in radians per
@@ -206,7 +216,7 @@ What may differ at the real NEOARM:
   next. Check that the wobbler and the frames keep step before trusting the gun's result.
 - How a balance acts is known only from the principal: turning it moves the beam with the wobbler
   off, and the simulated NEOARM is built so. `record_balance_law.py` measures it. Then
-  `checks/balance_law.ipynb`, with `MEASURED` set to the recording's folder, names the closest
+  `fitting/balance_law.ipynb`, with `MEASURED` set to the recording's folder, names the closest
   version.
 - The balance scripts fit a flat surface over the 3 x 3 grid, or a curved one when the flat one
   misses the points by more than 3 times the noise. A balance law more curved than a quadratic
@@ -229,7 +239,7 @@ What may differ at the real NEOARM:
   blur of it. `ht_centre.py` measures the spread of the features' positions over six frames. Check
   by eye that the oscillation it reports matches what the screen shows.
 - A saved calibration belongs to one microscope in one state. After a service, a new gun tip or a
-  changed aperture, delete `scripts/output/alignment_calibration.json`, and the next run measures
+  changed aperture, delete `tem_alignment/output/alignment_calibration.json`, and the next run measures
   the grids again. A step whose saved calibration misses its limit measures a new grid by itself.
 - Each alignment doubles its first step from 1 DAC unit until its response changes clearly, up to
   a cap per script. A step that takes the beam off the SightX goes back and halves. A cap reached
@@ -280,10 +290,10 @@ alignment, its gun has drifted, and its condenser and objective lenses are astig
   - the tilt wobbler oscillates the beam 25.3 px, then 0.0 px. The shift wobbler oscillates the spot
     3.8 px, then 1.2 px.
   - the HT wobbler oscillates the image 1.5 px, then 0.8 px and 0.9 px.
-- `checks/balance_versions.ipynb` (2026-11-30): on five of six versions of how a balance acts, both
+- `tem_alignment/notebooks/checks/balance_versions.ipynb` (2026-11-30): on five of six versions of how a balance acts, both
   balance scripts end under 10 px. On the version with turned coils the tilt balance stops with an
   error: the wobble at X200k takes the beam off the SightX before TiltBal changes.
-- `checks/balance_law.ipynb` (2026-11-30): the four numbers tell all six versions apart, and the
+- `fitting/balance_law.ipynb` (2026-11-30): the four numbers tell all six versions apart, and the
   recording of the version as built is closest to the version as built.
 - `centre_beam.py` (2026-11-30): the rehearsal uses X60k, a row that the recording did not use.
   There the model's step brings the beam from (135.6, 194.9) px to 5.1 px from the middle (E4).
