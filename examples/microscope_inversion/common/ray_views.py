@@ -23,7 +23,11 @@ from temgym_core.components import (
     PolePieceLens,
     SigmoidAperture,
 )
-from temgym_core.plotting import legacy_beam_plot_params, plot_model, trace_ray_paths
+from temgym_core.plotting import (
+    legacy_beam_plot_params,
+    plot_model,
+    trace_ray_paths,
+)
 from temgym_core.ray import Ray
 
 # The balance view: the overview runs from just above the deflector coils to the specimen. The rays
@@ -33,10 +37,11 @@ from temgym_core.ray import Ray
 OVERVIEW_TOP_L, ZOOM_L, ZOOM_UM = -0.62, 0.004, 20.0
 # The console's tables call ShiftBal "ShifBal".
 CONSOLE_NAME = {"TiltBal": "TiltBal", "ShiftBal": "ShifBal"}
-# The aperture view traces BUNDLE_RAYS rays from the gun's crossover and draws DRAWN_RAYS of them.
-# The counts are choices. Enough rays pass the hole to show the beam's centre.
+# The views draw the beam as the rays of a bundle of BUNDLE_RAYS rays that leave the gun's
+# crossover and pass the condenser aperture. The count is a choice. Enough rays pass the hole to
+# show the beam's centre.
 BUNDLE_RAYS = 400
-DRAWN_RAYS = 40
+
 # The stigmator's close view shows this far above and below the specimen. With CL3 below its value
 # the beam's foci lie there on the simulated NEOARM at X200k. The value is a choice.
 STIGMATOR_ZOOM_UM = 2.0
@@ -197,11 +202,12 @@ def pivot_picture(scope, balance, wobbler, kick, coordinate, right_dac, show_ans
     for ax in (overview, zoom):
         plot_model(right_columns[0], rays=source, ax=ax, ray_coordinate=coordinate,
                    component_labels=[""] * len(columns[0]),
-                   plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False))
+                   plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False,
+                                                    component_lw=2.5))
         for sides, colours in drawn:
             for column, colour in zip(sides, colours):
-                z, position = trace_ray_paths(column, source, ray_coordinate=coordinate)
-                ax.plot(np.asarray(position)[:, 0], np.asarray(z), color=colour, linewidth=1.6)
+                z, position = trace_with_lens_planes(column, source, coordinate)
+                ax.plot(position[:, 0], z, color=colour, linewidth=1.6)
         for z in {target_z, seen_z}:
             ax.axhline(z, color="black", linewidth=1)
     # The two coils share one name, so their tick sits halfway between them.
@@ -293,25 +299,73 @@ def trace(column, rays, coordinate="x_rot"):
     return np.asarray(z), np.asarray(position)
 
 
-def sides_picture(parts, traced, show_answer, close, results, scales, named=NAMED_PARTS,
-                  marks=()):
-    """Return a PNG of a test's two sides and its scales. ``traced``: red, blue, then the right.
+def trace_with_lens_planes(column, rays, coordinate="x_rot"):
+    """Return z (L) and position (m) of the paths to draw, with each pole piece lens as a jump.
 
-    ``close`` holds the close view's centre (z), half height (L), title and ticks. ``scales`` holds
-    the half widths (m), fixed once chosen. ``parts`` (column, rays) gives plot_model the parts.
+    A ray jumps in z between the two principal planes, at the same distance from the axis. A break
+    stands between them when the second plane lies before the first.
+    """
+    z, position = trace(column, rays, coordinate)
+    voltage_v = float(np.mean(np.asarray(rays.voltage)))
+    out_z, out_position = [z[0]], [position[0]]
+    for i, part in enumerate(column):
+        before, entrance, leave, after = 2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3
+        if not isinstance(part, PolePieceLens):
+            out_z += [z[entrance], z[leave]]
+            out_position += [position[entrance], position[leave]]
+            continue
+        first, second = (float(plane) for plane in part.principal_planes(voltage_v))
+        slope_in = (position[entrance] - position[before]) / (z[entrance] - z[before])
+        at_first = position[before] + slope_in * (first - z[before])
+        if after < len(z):
+            slope_out = (position[after] - position[leave]) / (z[after] - z[leave])
+        else:
+            slope_out = 0.0 * position[leave]
+        at_second = position[leave] + slope_out * (second - z[leave])
+        out_z.append(first)
+        out_position.append(at_first)
+        if second < first:
+            out_z.append(first)
+            out_position.append(np.full_like(at_first, np.nan))
+        out_z.append(second)
+        out_position.append(at_second)
+    return np.array(out_z), np.array(out_position)
+
+
+def draw_side(ax, z, position, colour):
+    """Draw a side as a band between its rays, with the mean ray (the last column) as a line.
+
+    The band is the lowest and highest ray at each step. It narrows at a crossover.
+    """
+    rays = position[:, :-1]
+    gap = np.isnan(rays).all(axis=1)
+    lowest = np.where(gap, np.nan, np.nanmin(np.where(gap[:, None], 0.0, rays), axis=1))
+    highest = np.where(gap, np.nan, np.nanmax(np.where(gap[:, None], 0.0, rays), axis=1))
+    ax.fill_betweenx(z, lowest, highest, color=colour, alpha=0.25, linewidth=0)
+    ax.plot(np.column_stack([lowest, highest]), z[:, None], color=colour, linewidth=0.8, alpha=0.7)
+    ax.plot(position[:, -1], z, color=colour, linewidth=1.4, zorder=3)
+
+
+def sides_picture(parts, traced, drawn_paths, show_answer, close, results, scales,
+                  named=NAMED_PARTS, marks=()):
+    """Return a PNG of a test's two sides, red, blue, then the right ones, and the scales.
+
+    ``traced`` and ``drawn_paths`` hold the four sides, the second from trace_with_lens_planes.
+    ``close`` is the close view (centre z, half height in L, title, ticks), ``scales`` its widths.
     """
     centre_z, half_l, close_title, close_ticks = close
     traced = [traced[:2], traced[2:]]
+    drawn_paths = [drawn_paths[:2], drawn_paths[2:]]
     top_z = float(parts[1].z[0])
     if scales is None:
         widest = max(np.abs(position).max() for z, position in traced[1] + traced[0])
         nearest = max(np.abs(position_at(z, position, centre_z + side * half_l)).max()
                       for z, position in traced[1] + traced[0] for side in (-1, 1))
         scales = (1.5 * widest, 1.5 * nearest + 1e-12)
-    drawn = [(traced[0], ("tab:red", "tab:blue"))]
+    drawn = [(drawn_paths[0], ("tab:red", "tab:blue"))]
     if show_answer:
         # The grey sides go first, so the red and blue sides lie on top.
-        drawn.insert(0, (traced[1], ("0.65", "0.65")))
+        drawn.insert(0, (drawn_paths[1], ("0.65", "0.65")))
     figure = Figure(figsize=(10, 6), dpi=80)
     FigureCanvasAgg(figure)
     overview, zoom = figure.subplots(1, 2)
@@ -321,10 +375,11 @@ def sides_picture(parts, traced, show_answer, close, results, scales, named=NAME
     for ax in (overview, zoom):
         plot_model(column, rays=rays, ax=ax, ray_coordinate="x_rot",
                    component_labels=[""] * len(column),
-                   plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False))
+                   plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False,
+                                                    component_lw=2.5))
         for pair, colours in drawn:
             for (z, position), colour in zip(pair, colours):
-                ax.plot(position[:, :DRAWN_RAYS], z, color=colour, linewidth=1.0)
+                draw_side(ax, z, position, colour)
         for z in close_ticks.values():
             ax.axhline(z, color="black", linewidth=1)
     for x, z, colour in marks:
@@ -353,6 +408,22 @@ def sides_picture(parts, traced, show_answer, close, results, scales, named=NAME
     return png.getvalue(), scales
 
 
+def beam_rays(column, source_z, mean, covariance, voltage_v):
+    """Return the rays of the beam that pass the condenser aperture, and the mean ray last.
+
+    The same bundle is traced at each drawing, so that a change on the screen is a change of the
+    column.
+    """
+    starts = np.random.default_rng(0).multivariate_normal(mean, covariance, BUNDLE_RAYS)
+    aperture = next(part for part in column if isinstance(part, SigmoidAperture))
+    rays = rays_from(source_z, starts, voltage_v)
+    at_aperture = [position_at(*trace(column, rays, axis), float(aperture.z))
+                   for axis in ("x", "y")]
+    through = np.hypot(at_aperture[0] - float(aperture.x0),
+                       at_aperture[1] - float(aperture.y0)) < float(aperture.radius)
+    return rays_from(source_z, np.vstack([starts[through], mean]), voltage_v)
+
+
 def spot_values(scope, spot):
     """Return the values that spot size ``spot`` (PyJEM's index) sets: CL1, CL3, CM and SpotA."""
     return scope.spot_table[spot] | {
@@ -377,13 +448,16 @@ def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=Non
                         for spot in spots]
         pair = []
         for setting in settings:
-            column, source_z, mean, _ = column_to_specimen(scope, setting)
-            pair.append((column, rays_from(source_z, mean, voltage_v)))
+            column, source_z, mean, covariance = column_to_specimen(scope, setting)
+            pair.append((column, rays_from(source_z, mean, voltage_v),
+                         beam_rays(column, source_z, mean, covariance, voltage_v)))
         return pair
 
     sides = sides_for(console)
     right_sides = sides_for(console | right_gun)
-    traced = [trace(column, rays) for column, rays in sides + right_sides]
+    traced = [trace(column, rays) for column, rays, _ in sides + right_sides]
+    drawn_paths = [trace_with_lens_planes(column, bundle)
+                   for column, _, bundle in sides + right_sides]
     _, _, mean, _ = column_to_specimen(scope, console | {"A2Wobble": 0.0})
     ends = [position_at(z, position, SPECIMEN_Z)[0] for z, position in traced[:2]]
     names = ("the anode wobbler's two sides" if test == "anode wobbler"
@@ -398,7 +472,8 @@ def gun_picture(scope, test, right_gun, show_answer, scales, cl3_dac_by_spot=Non
         results.append("Grey: the right gun.")
     close = (SPECIMEN_Z, ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
-    return sides_picture(right_sides[0], traced, show_answer, close, results, scales)
+    return sides_picture(right_sides[0][:2], traced, drawn_paths, show_answer, close, results,
+                         scales)
 
 
 def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
@@ -410,7 +485,7 @@ def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
     voltage_v = scope.beam_voltage_v()
     console = dict(scope.physical_setting().console)
     hole = console["CondenserAperture"][0]
-    paths, centres, passed = [], [], []
+    paths, drawn_paths, centres, passed = [], [], [], []
     for position in (console["CondenserAperture"][1:], right_position):
         for step in (-cl3_step_dac, cl3_step_dac):
             setting = console | {"CL3": console["CL3"] + step,
@@ -427,6 +502,8 @@ def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
                                at_aperture[1] - float(aperture.y0)) < float(aperture.radius)
             rays = rays_from(source_z, starts[through], voltage_v)
             paths.append(trace(column, rays))
+            with_mean = rays_from(source_z, np.vstack([starts[through], mean]), voltage_v)
+            drawn_paths.append(trace_with_lens_planes(column, with_mean))
             centres.append(position_at(*paths[-1], SPECIMEN_Z).mean())
             passed.append(through.sum())
     move_nm = abs(centres[1] - centres[0]) * 1e9
@@ -441,7 +518,8 @@ def aperture_picture(scope, cl3_step_dac, right_position, show_answer, scales):
     close = (SPECIMEN_Z, ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
     named = NAMED_PARTS + ("aperture",)
-    return sides_picture((column, rays), paths, show_answer, close, results, scales, named, marks)
+    return sides_picture((column, rays), paths, drawn_paths, show_answer, close, results, scales,
+                         named, marks)
 
 
 def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
@@ -454,7 +532,7 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
     console = dict(scope.physical_setting().console)
     console["CL3"] = console["CL3"] - cl3_under_dac
     angles = np.linspace(0, 2 * np.pi, 36, endpoint=False)
-    traced, foci = [], []
+    traced, drawn_paths, foci = [], [], []
     for cls in (console["CLs"], right_cls):
         column, source_z, mean, covariance = column_to_specimen(scope, console | {"CLs": cls})
         spread = np.sqrt(covariance[2, 2])
@@ -465,11 +543,15 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
             [position_at(*trace(column, rays, axis), SPECIMEN_Z) for axis in ("x_rot", "y_rot")])
         _, axes = np.linalg.eigh(np.cov(at_specimen.T))
         for axis in axes.T:
-            fan = mean + spread * np.outer([-1.0, 1.0], [0, 0, *axis])
+            fan = mean + spread * np.outer([-1.0, 1.0, 0.0], [0, 0, *axis])
             rays = rays_from(source_z, fan, voltage_v)
             (z, x), (_, y) = trace(column, rays, "x_rot"), trace(column, rays, "y_rot")
             along = x * axis[0] + y * axis[1]
             traced.append((z, along))
+            (z_drawn, x_drawn), (_, y_drawn) = (
+                trace_with_lens_planes(column, rays, "x_rot"),
+                trace_with_lens_planes(column, rays, "y_rot"))
+            drawn_paths.append((z_drawn, x_drawn * axis[0] + y_drawn * axis[1]))
             # Below the objective's field the two rays of a fan are straight lines. They cross
             # at the fan's focus.
             here = [line_at(z, along[:, k], SPECIMEN_Z) for k in range(2)]
@@ -485,5 +567,5 @@ def stigmator_picture(scope, cl3_under_dac, right_cls, show_answer, scales):
     marks = [(0.0, foci[0], "tab:red"), (0.0, foci[1], "tab:blue")]
     close = (SPECIMEN_Z, STIGMATOR_ZOOM_UM / (DRAWING["Screen"] * 1e6),
              f"{2 * STIGMATOR_ZOOM_UM:.0f} um around the specimen", {"specimen": SPECIMEN_Z})
-    return sides_picture((column, rays), traced, show_answer, close, results, scales,
+    return sides_picture((column, rays), traced, drawn_paths, show_answer, close, results, scales,
                          marks=marks)
