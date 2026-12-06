@@ -10,7 +10,7 @@ exceeds a cutoff, ``dense`` every pair.
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from functools import lru_cache
+from functools import lru_cache, partial
 import operator
 from typing import NamedTuple
 
@@ -20,10 +20,12 @@ import numpy as np
 from jax import lax
 
 from .config import require_x64
+from .coordinate_transforms import pixels_to_metres_transform
 from .grid import Grid
 from .render import RenderConfig, Tiles, evaluate_packed
 from .render.packing import (
     affine_from_grid,
+    affine_from_matrix,
     pack_gaussian_params,
     sanitise_beam_fields,
     to_index_space,
@@ -278,8 +280,29 @@ def _packed(gaussian_ray, affine):
     return to_index_space(packed, *affine)
 
 
+@partial(jax.jit, static_argnames=("shape", "config", "exact"))
+def _render_on_detector(params, centre, pixel_size, rotation, flip_y, *, shape, config, exact):
+    """Pack beamlet fields, map them into the pixel-index frame of a detector and render them.
+
+    This is one compiled call. Step by step outside ``jit``, the packing and the pixel map
+    cost about 40 ms of dispatch for every image, whatever the size of the bundle.
+    """
+    jacobian, offset = affine_from_matrix(
+        pixels_to_metres_transform(centre, pixel_size, shape, flip_y, rotation))
+    packed = to_index_space(pack_gaussian_params(*sanitise_beam_fields(*params)), jacobian, offset)
+    return evaluate_packed(packed, None, shape=shape, config=config, exact=exact)
+
+
 def _render_field(gaussian_ray, grid, config, *, exact):
     """Render a bundle on ``grid`` with the differentiable GPU renderer (or its reference)."""
+    if isinstance(grid, Grid) and config.coordinates == "index":
+        shape = tuple(int(n) for n in grid.shape)
+        # The wavenumber stays outside the compiled call. Compiled together with the packing
+        # it can differ in its last bit, and the phase k * pathlength reaches 1e12 rad.
+        field = _render_on_detector(
+            _prepare_gaussian_params(gaussian_ray), grid.centre, grid.pixel_size, grid.rotation,
+            grid.flip_y, shape=shape, config=config, exact=exact)
+        return field.reshape(grid.shape)
     packed, coords, shape, affine = _kernel_frame(gaussian_ray, grid, config)
     field = evaluate_packed(packed, coords, shape=shape, affine=affine, config=config,
                             exact=exact)

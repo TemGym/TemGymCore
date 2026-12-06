@@ -6,7 +6,7 @@ from .tree_utils import HasParamsMixin
 
 @jdc.pytree_dataclass
 class Ray(HasParamsMixin):
-    """Parametric ray with positions, slopes, z, and pathlength.
+    """Parametric ray with positions, transverse momenta, z, and pathlength.
 
     Parameters
     ----------
@@ -15,9 +15,12 @@ class Ray(HasParamsMixin):
     y : float or jnp.ndarray
         Y position(s), metres.
     dx : float or jnp.ndarray
-        X slope(s), radians (paraxial small-angle).
+        X transverse momentum, dimensionless: the x direction cosine of the ray times the
+        refractive index. For an angle theta to the axis in the x-z plane it is
+        n * sin(theta). For small angles it equals the slope and the angle in radians. See
+        Notes.
     dy : float or jnp.ndarray
-        Y slope(s), radians (paraxial small-angle).
+        Y transverse momentum, as ``dx``.
     z : float or jnp.ndarray
         Axial position(s), metres.
     pathlength : float or jnp.ndarray
@@ -29,9 +32,23 @@ class Ray(HasParamsMixin):
         Accelerating voltage in volts.
     _one : float, default 1.0
         Homogeneous coordinate carrier; do not modify.
+    amplitude : float or jnp.ndarray, default 1.0
+        Field amplitude that the ray carries. An absorbing component, such as an aperture,
+        multiplies it by its field transmission at the ray. The intensity that the ray
+        brings to a detector is ``amplitude**2``
+        (:meth:`temgym_core.components.Detector.intensity_image`). A ray has no phase and no
+        width, so this is the image of geometric optics, without diffraction.
 
     Notes
     -----
+    ``dx`` and ``dy`` are momenta, not slopes. A thin element changes them by the gradient of
+    its optical path, which is exact at any angle. With these variables every step of a
+    column keeps the pathlength consistent with the positions, which a wave calculation
+    needs. The slope is ``slope_x`` = dx / sqrt(1 - dx**2 - dy**2) in a medium of index 1.
+    The names ``dx`` and ``dy`` are kept from the time when they meant slopes. In the
+    small-angle model of :class:`~temgym_core.propagator.FreeSpaceParaxial` the two meanings
+    give the same numbers.
+
     Instances are immutable; use `derive()` to create modified copies.
     Vectorized rays are supported by using array fields with matching size.
 
@@ -48,6 +65,7 @@ class Ray(HasParamsMixin):
     pathlength: float
     voltage: float = 200e3
     _one: float = 1.0
+    amplitude: float = 1.0
 
     @property
     def ray_family(self) -> str:
@@ -84,6 +102,16 @@ class Ray(HasParamsMixin):
         )
         assert len(sizes) == 1
         return tuple(sizes)[0]
+
+    @property
+    def slope_x(self):
+        """Return dx/dz of the ray in a medium of index 1."""
+        return self.dx / jnp.sqrt(1 - self.dx**2 - self.dy**2)
+
+    @property
+    def slope_y(self):
+        """Return dy/dz of the ray in a medium of index 1."""
+        return self.dy / jnp.sqrt(1 - self.dx**2 - self.dy**2)
 
     @property
     def r_xy(self):
@@ -178,6 +206,7 @@ class Ray(HasParamsMixin):
         z: float | None = None,
         pathlength: float | None = None,
         voltage: float | None = None,
+        amplitude: float | None = None,
     ) -> 'Ray':
         """Return a modified copy of the ray with selected fields changed.
 
@@ -186,13 +215,15 @@ class Ray(HasParamsMixin):
         x, y : float or None, default None
             New positions in metres.
         dx, dy : float or None, default None
-            New slopes in radians.
+            New transverse momenta.
         z : float or None, default None
             New axial position in metres.
         pathlength : float or None, default None
             New pathlength in metres.
         voltage : float or None, default None
             New accelerating voltage in volts.
+        amplitude : float or None, default None
+            New amplitude.
 
         Returns
         -------
@@ -212,4 +243,5 @@ class Ray(HasParamsMixin):
             pathlength=pathlength if pathlength is not None else self.pathlength,
             voltage=voltage if voltage is not None else self.voltage,
             _one=self._one,
+            amplitude=amplitude if amplitude is not None else self.amplitude,
         )

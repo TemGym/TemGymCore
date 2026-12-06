@@ -100,6 +100,24 @@ class RenderConfig:
         largest footprint radius, but never below the extent of its beamlet centres divided by
         ``bins_per_axis - 1``: beamlets narrower than that (about 4 px on a 1024 px detector at
         the default) share cells larger than their footprint.
+    bins_per_radius : int
+        Bins per largest footprint radius of a class (1 to 16).  With more bins a pixel's
+        candidates follow the footprint more closely, and a pixel visits ``2 * bins_per_radius
+        + 2`` bin rows.  With one bin per radius every pixel tries the beamlets of a square
+        three radii wide.
+    block_radius : float, optional
+        The classes whose largest footprint radius is at least this many pixels go to the block
+        kernel in the forward pass.  It must be at least ``block_rows``.  ``None`` renders
+        every class with the row kernel.  The block kernel is used in the pixel-index frame
+        only.  It rounds differently from the row kernel: both are equally close to a sum in
+        quadruple precision, and they differ from each other by about ``1e-16`` of the largest
+        phase of a pair (``2e-9`` of the peak at phases of ``1e10`` rad, ``1e-14`` at small
+        phases).
+    block_rows, block_pixels : int
+        Rows and pixels per row of a block of the block kernel.  A program owns one block and
+        visits the beamlets one at a time.  Along the pixels of a row it steps the complex
+        factor of a beamlet with two complex products, in place of an exponential, a sine and
+        a cosine per pixel.  ``block_rows`` is a multiple of 32 and ``block_pixels`` at most 64.
     forward, tangent, adjoint : Tiles
         Launch shapes of the dense pixel-major forward and tangent kernels and the dense
         beam-major adjoint (irregular grids, ``method="dense"`` and the dense class).
@@ -140,6 +158,16 @@ class RenderConfig:
     * The pixel-major tile ``rows=Tiles(16, 4, 1)`` is the best or within 2% of the best of six to
       nine shapes on every bundle; the dense tiles have a flat optimum too (a badly chosen tile
       spills registers and can be an order of magnitude slower).
+    * ``bins_per_radius=4`` against 1, on a 1024 x 1024 detector: 1.5x faster for ten million
+      beamlets of waist 2.5 px, 1.7x for beamlets of waist 10 px and 40 px, and 0.3 ms slower
+      for 100,000 beamlets of waist 2.5 px (2.9 ms against 2.5 ms).  Eight bins are within 10%
+      of four for wide beamlets and slower for narrow ones.
+    * The block kernel against the row kernel, ten million beamlets through an example column,
+      22,000 of them with footprints of 350 px on a 1024 x 1024 camera at a cutoff of 1e-8:
+      9 ms against 31 ms.  Blocks of 32 rows by 32 pixels are the fastest of nine shapes
+      (32 by 16: 13 ms, 32 by 48: 12 ms, 64 by 32: 10 ms).  Both kernels are equally close to
+      a sum in quadruple precision (3e-10 of the peak, at phases of 5e8 rad).  On round
+      beamlets of waist 6.5 to 40 px the block kernel is 1.1 to 1.7 times faster.
     * ``item_steps`` and ``window_warps`` change nothing measurable; ``items=32768`` or more
       gives the best gradient (16,384 costs 5% on the hologram bundle).
     """
@@ -150,6 +178,10 @@ class RenderConfig:
     n_classes: int = 8
     class_ratio: float = math.sqrt(2.0)
     bins_per_axis: int = 256
+    bins_per_radius: int = 4
+    block_radius: float | None = 32.0
+    block_rows: int = 32
+    block_pixels: int = 32
     forward: Tiles = Tiles(32, 8, 4)
     tangent: Tiles = Tiles(32, 4, 2)
     adjoint: Tiles = Tiles(32, 4, 4)
@@ -171,6 +203,15 @@ class RenderConfig:
             raise ValueError(f"impl must be one of {IMPLEMENTATIONS}, got {self.impl!r}")
         if not (isinstance(self.bins_per_axis, int) and 2 <= self.bins_per_axis <= 1024):
             raise ValueError("bins_per_axis must be an integer between 2 and 1024")
+        if not (isinstance(self.bins_per_radius, int) and 1 <= self.bins_per_radius <= 16):
+            raise ValueError("bins_per_radius must be an integer between 1 and 16")
+        if not (isinstance(self.block_rows, int) and self.block_rows >= 32
+                and self.block_rows % 32 == 0):
+            raise ValueError("block_rows must be a multiple of 32")
+        if not (isinstance(self.block_pixels, int) and 2 <= self.block_pixels <= 64):
+            raise ValueError("block_pixels must be an integer between 2 and 64")
+        if self.block_radius is not None and not self.block_radius >= self.block_rows:
+            raise ValueError("block_radius must be at least block_rows")
         if self.class_edges is not None:
             edges = tuple(float(e) for e in self.class_edges)
             if any(not math.isfinite(e) or e <= 0 for e in edges) or list(edges) != sorted(set(edges)):

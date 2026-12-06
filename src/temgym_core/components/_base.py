@@ -10,6 +10,7 @@ import jax.numpy as jnp
 
 from ..gaussian import (
     GaussianBeam,
+    _matmul,
     _solve_2x2,
     apply_action_delta,
 )
@@ -35,6 +36,8 @@ class Component(HasParamsMixin):
             return self._call_gaussian(ray)
         if family == "ray":
             return self._call_ray(ray)
+        if family == "series":
+            return self._call_series(ray)
         raise TypeError(
             f"Unsupported ray family '{family}' for {type(self).__name__}."
         )
@@ -48,6 +51,17 @@ class Component(HasParamsMixin):
         raise NotImplementedError(
             f"{type(self).__name__} is not implemented for ray_family='gaussian'."
         )
+
+    def _call_series(self, series):
+        """Apply the ray code of this component to a ray and its Taylor series.
+
+        The ray code is written in laboratory coordinates. A series ray lives in rotating
+        coordinates, so this step turns it into the laboratory frame and back. A component
+        whose ray code cannot go through ``jax.experimental.jet``, such as an ODE solve,
+        overrides this method. A component that rotates the image overrides it too, and
+        adds its angle to the frame of the series ray.
+        """
+        return series.through_in_laboratory(self._call_ray)
 
 
 def _call_single_or_batched_gaussian(ray: GaussianBeam, single_call):
@@ -115,7 +129,7 @@ def _apply_gaussian_action(ray, path_terms, log_amplitude_terms=None):
         # Limit the inferred shift toward higher transmission, then keep the
         # updated Gaussian envelope decaying. Both specimen paths use this rule.
         estimated_shift = _solve_2x2(im_q, log_gradient) / k
-        scale = 1.0 / (1.0 + jnp.dot(log_gradient, estimated_shift))
+        scale = 1.0 / (1.0 + jnp.sum(log_gradient * estimated_shift))
         log_gradient = log_gradient * scale
         log_hessian = log_hessian * scale
         log_hessian_over_k = _regularize_L2k(log_hessian / k, im_q)
@@ -163,18 +177,43 @@ class GaussianActionComponent(Component):
         """Chief-ray action: add the optical path and kick the slope by its gradient.
 
         This is the same action the Gaussian branch applies at a beamlet's centre, so a ray
-        and a beamlet centred on it stay together. Rays carry no amplitude, so a purely
-        absorbing element passes them through.
+        and a beamlet centred on it stay together. An absorbing element multiplies the
+        amplitude of the ray by its field transmission at the ray. It leaves the position
+        and the direction of the ray as they are.
         """
+        if _uses_default_log_transmission(self):
+            return self._add_path_to_ray(ray)
+
+        x, y = jnp.broadcast_arrays(jnp.asarray(ray.x, jnp.float64),
+                                    jnp.asarray(ray.y, jnp.float64))
+        log_transmission = jax.vmap(lambda point: jnp.real(self.log_transmission(point)))(
+            jnp.stack((x, y), axis=-1).reshape(-1, 2)
+        )
+        dimmed = ray.derive(amplitude=ray.amplitude * jnp.exp(log_transmission.reshape(x.shape)))
+        return self._add_path_to_ray(dimmed)
+
+    def _call_series(self, series):
+        """Apply the optical path of this element to a ray and its Taylor series.
+
+        A series ray carries no amplitude, so the transmission is left out. A subclass with
+        ray code of its own keeps that code.
+        """
+        if type(self)._call_ray is GaussianActionComponent._call_ray:
+            return series.through_in_laboratory(self._add_path_to_ray)
+        return series.through_in_laboratory(self._call_ray)
+
+    def _add_path_to_ray(self, ray: Ray) -> Ray:
+        """Add the optical path at the ray and kick its direction by the gradient of the path."""
         if type(self).phase_shift is GaussianActionComponent.phase_shift:
             return ray
-
-        def path(point):
-            return jnp.real(self.phase_shift(point))
 
         x, y = jnp.broadcast_arrays(jnp.asarray(ray.x, jnp.float64),
                                     jnp.asarray(ray.y, jnp.float64))
         points = jnp.stack((x, y), axis=-1)
+
+        def path(point):
+            return jnp.real(self.phase_shift(point))
+
         value, gradient = jax.vmap(jax.value_and_grad(path))(points.reshape(-1, 2))
         value = value.reshape(x.shape)
         gradient = gradient.reshape(points.shape)
@@ -202,14 +241,9 @@ class GaussianActionComponent(Component):
         return _apply_gaussian_action(ray, path_terms, log_terms)
 
 
-def _matvec(matrix: jnp.ndarray, vector: jnp.ndarray) -> jnp.ndarray:
-    return jnp.einsum("...ij,...j->...i", matrix, vector)
-
-
-def _matmat(matrix: jnp.ndarray, tensor: jnp.ndarray) -> jnp.ndarray:
-    return jnp.einsum("...ij,...jk->...ik", matrix, tensor)
+_matmat = _matmul
 
 
 def _rotate_quadratic_form(rotation: jnp.ndarray, q_inv: jnp.ndarray) -> jnp.ndarray:
     """Rotate Q consistently with r' = R r: Q' = R Q R.T."""
-    return jnp.einsum("...ij,...jk,...lk->...il", rotation, q_inv, rotation)
+    return _matmul(_matmul(rotation, q_inv), jnp.swapaxes(rotation, -1, -2))

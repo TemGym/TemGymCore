@@ -14,7 +14,6 @@ from jax.nn import softplus
 from ..aberrations import (
     zernike_noll_cartesian,
 )
-from ..ray import Ray
 
 
 
@@ -25,7 +24,7 @@ from ._base import GaussianActionComponent
 
 @jdc.pytree_dataclass(kw_only=True)
 class SigmoidAperture(GaussianActionComponent):
-    """Smooth field-amplitude transmission for Gaussians; rays pass through.
+    """Smooth field-amplitude transmission for Gaussians and for the amplitude of rays.
 
     The transmission is a sigmoid of the distance from ``(x0, y0)``. That distance is softened
     over a twentieth of ``edge_width``, so ``log T`` is smooth at the centre: a plain radius has a
@@ -44,11 +43,6 @@ class SigmoidAperture(GaussianActionComponent):
     eps: float = 1e-15
     z: float = 0.0
 
-    def _call_ray(self, ray: Ray):
-        # Rays carry no amplitude in this model, so aperture transmission
-        # cannot attenuate them; treat as geometric pass-through.
-        return ray
-
     def phase_shift(self, xy):
         return 0.0
 
@@ -61,6 +55,47 @@ class SigmoidAperture(GaussianActionComponent):
         t = self.t_high - (self.t_high - self.t_low) * s
         t_clamped = jnp.clip(t, self.eps, None)
         return jnp.log(t_clamped)
+
+
+@jdc.pytree_dataclass(kw_only=True)
+class RegularPolygonAperture(GaussianActionComponent):
+    """Field stop shaped as a regular polygon with a smooth edge, for Gaussians and rays.
+
+    ``radius`` is the apothem, the distance from the centre ``(x0, y0)`` to each edge, in metres.
+    ``theta`` turns the polygon, in radians. The signed distance to the edge is a smooth maximum
+    over the edges, so the corners are rounded over about ``edge_width / sharpness``. The
+    transmission is a sigmoid of that distance. Ported from jax-gaussian-optics.
+    """
+
+    sides: int
+    radius: float
+    theta: float = 0.0
+    edge_width: float = 0.5
+    sharpness: float = 12.0
+    t_low: float = 0.0
+    t_high: float = 1.0
+    x0: float = 0.0
+    y0: float = 0.0
+    eps: float = 1e-15
+    z: float = 0.0
+
+    def phase_shift(self, xy):
+        """Return 0: the field stop adds no optical path."""
+        return 0.0
+
+    def log_transmission(self, xy):
+        """Return the log of the field transmission at ``xy`` (metres)."""
+        x, y = xy[..., 0] - self.x0, xy[..., 1] - self.y0
+        cosine, sine = jnp.cos(self.theta), jnp.sin(self.theta)
+        along = jnp.stack((cosine * x + sine * y, -sine * x + cosine * y), axis=-1)
+        angles = 2.0 * jnp.pi * jnp.arange(int(self.sides), dtype=jnp.float64) / int(self.sides)
+        normals = jnp.stack((jnp.cos(angles), jnp.sin(angles)), axis=-1)
+        width = jnp.maximum(jnp.abs(self.edge_width), self.eps)
+        steepness = self.sharpness / width
+        outside_by = jnn.logsumexp(steepness * (along @ normals.T), axis=-1) / steepness - self.radius
+        edge = jnn.sigmoid(self.sharpness * outside_by / width)
+        transmission = self.t_high - (self.t_high - self.t_low) * edge
+        return jnp.log(jnp.clip(transmission, self.eps, None))
 
 
 @jdc.pytree_dataclass(kw_only=True)

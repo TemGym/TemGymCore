@@ -1,9 +1,18 @@
 """Sparse (cutoff-truncated) Pallas kernels driven by the plan of :mod:`temgym_core.render.plan`.
 
+``forward``
+    Radius classes with footprints of at least ``config.block_radius`` pixels go to the block
+    kernel when the bundle is in the pixel-index frame.  A program owns a block of rows and
+    visits the candidate beams one at a time, one row per GPU thread.  A beam whose footprint
+    misses the block costs a few scalar operations.  Along the pixels of a row the kernel
+    multiplies the beam's complex factor by a step factor, and the step factor by a constant:
+    the exponent of a Gaussian is quadratic along a row.  Every row of every block starts
+    from a directly computed value at its middle pixel and steps to both sides.  All other
+    classes use the row kernel below.
 ``forward`` / ``tangent``
     Pixel-major and tile-major.  One launch for all sparse radius classes: a program owns
     ``rows.pixels`` consecutive pixels of a detector row and, class by class, loops over the beams
-    of the three bin rows around them (contiguous runs of the sorted beam array, so coefficient
+    of the bin rows within reach of them (contiguous runs of the sorted beam array, so coefficient
     loads are shared by all the program's pixels).  The dense class is one run of the dense
     kernel.  The results add in a fixed order.
 ``adjoint``
@@ -22,13 +31,17 @@ import jax.numpy as jnp
 from jax import lax
 from jax.experimental import pallas as pl
 
-from ..packing import AX, AY, MX, MY, PXX, PXY, PYY, QXX, QXY, QYY
+from ..packing import AI, AR, AX, AY, MX, MY, PXX, PXY, PYY, QXX, QXY, QYY
 from ..plan import RenderPlan, n_classes
+from ..predicate import pair_decay
 from . import dense
 from .common import (F64, accumulate_moments, accumulate_pixel_major, cdiv, chunked, launch,
                      plgpu)
 
 REDUCE_BEAMS = 128
+# The stepped envelope starts at exp(-delta) of the seed pixel of a block row.  It must be a
+# normal double there for every row that the predicate keeps (the smallest is exp(-708)).
+MAX_SEED_EXPONENT = 600.0
 
 
 def _row_padded_coords(coords, shape, width_padded):
@@ -38,11 +51,187 @@ def _row_padded_coords(coords, shape, width_padded):
     return jnp.pad(xy, ((0, 0), (0, width_padded - w), (0, 0))).reshape(h * width_padded, 2)
 
 
-def rows_call(sorted_packed, w_flat, plan, coords_padded, *, spec, nt, interpret):
-    """Sum over all sparse radius classes for every pixel, ``(max(nt, 1), P)`` complex.
+def _uses_blocks(spec, nt):
+    """Whether the forward pass of ``spec`` sends its wide classes to the block kernel."""
+    return nt == 0 and spec.source == "index" and spec.render.block_radius is not None
 
-    One launch: a program owns ``rows.pixels`` pixels of a row and visits the classes in
-    ascending order, skipping empty ones.
+
+def _class_meta(plan, spec, nt):
+    """Per-class origin, cell, reach and whether the block kernel renders the class."""
+    radius = jnp.maximum(plan.reach[:, 0], plan.reach[:, 1])
+    in_blocks = radius >= spec.render.block_radius if _uses_blocks(spec, nt) else radius < 0
+    return jnp.concatenate([plan.origin, plan.cell[:, None], plan.reach,
+                            in_blocks.astype(F64)[:, None]], axis=1)
+
+
+def blocks_call(sorted_packed, plan, *, spec, interpret):
+    """Sum over the wide radius classes for every pixel, ``(1, P)`` complex.
+
+    One launch: a program owns ``block_rows`` rows of ``block_pixels`` pixels and visits the
+    classes in ascending order and the candidate beams of a class one at a time.
+    """
+    h, w = spec.shape
+    cfg = spec.render
+    n_rows, n_px = cfg.block_rows, cfg.block_pixels
+    bins = cfg.bins_per_axis
+    limit = spec.limit
+    n_seg, n_blk = cdiv(w, n_px), cdiv(h, n_rows)
+    w_pad = n_seg * n_px
+    meta = _class_meta(plan, spec, 0)
+    # The bin rows within reach of a block: those of one pixel row, plus the height of the
+    # block in cells.  A cell is at least block_radius / bins_per_radius.
+    n_bin_rows = 2 * cfg.bins_per_radius + 2 + cdiv((n_rows - 1) * cfg.bins_per_radius,
+                                                    int(cfg.block_radius))
+    # Every block row starts from the value at this pixel and steps to both sides.
+    seed = n_px // 2
+
+    def kernel(beams_ref, starts_ref, counts_ref, meta_ref, members_ref, out_ref):
+        pid = pl.program_id(0)
+        blk, seg = pid // n_seg, pid % n_seg
+        rows = blk * n_rows + jnp.arange(n_rows, dtype=jnp.int32)
+        y = rows.astype(F64)
+        y_first, y_last = (blk * n_rows).astype(F64), (blk * n_rows + n_rows - 1).astype(F64)
+        first = (seg * n_px).astype(F64)
+        last = jnp.minimum(seg * n_px + n_px - 1, w - 1).astype(F64)
+
+        def one_class(cls, acc):
+            origin_x, origin_y, size = meta_ref[cls, 0], meta_ref[cls, 1], meta_ref[cls, 2]
+            reach_x, reach_y, major = meta_ref[cls, 3], meta_ref[cls, 4], meta_ref[cls, 5]
+            live = (members_ref[cls] > 0) & (meta_ref[cls, 6] > 0)
+
+            def to_bin(v, o):
+                return jnp.clip(jnp.floor((v - o) / size), -2, bins + 1).astype(jnp.int32)
+
+            by_first = to_bin(y_first - reach_y, origin_y)
+            by_last = to_bin(y_last + reach_y, origin_y)
+
+            def bin_row(i, acc):
+                by = by_first + i.astype(jnp.int32)
+                inside = (by >= 0) & (by < bins) & (by <= by_last)
+                bottom = origin_y + by.astype(F64) * size
+                away = jnp.maximum(
+                    jnp.maximum(bottom - y_last, y_first - (bottom + size)) - 1e-6, 0.0)
+                chord = jnp.sqrt(jnp.maximum(major * major - away * away, 0.0))
+                half = jnp.minimum(reach_x, chord)
+                bx_lo = jnp.clip(to_bin(first - half, origin_x), 0, bins - 1)
+                bx_hi = jnp.clip(to_bin(last + half, origin_x), 0, bins - 1)
+                base = cls * (bins * bins) + jnp.clip(by, 0, bins - 1) * bins
+                start = starts_ref[base + bx_lo]
+                count = jnp.where(inside & live,
+                                  starts_ref[base + bx_hi] + counts_ref[base + bx_hi] - start, 0)
+
+                def one_beam(t, acc):
+                    b = start + t
+                    mx, my = beams_ref[b, MX], beams_ref[b, MY]
+                    qxx, qxy, qyy = beams_ref[b, QXX], beams_ref[b, QXY], beams_ref[b, QYY]
+                    u_first, u_last = first - mx, last - mx
+                    v_first, v_last = y_first - my, y_last - my
+
+                    # The smallest delta on the border of the block, less a bound of its
+                    # rounding error.  delta is convex, so with the centre outside the block
+                    # this is its smallest value in the block.
+                    def at(u, v):
+                        uu, vv = u * u * qxx, v * v * qyy
+                        return uu + u * v * qxy + vv - 1e-14 * (uu + vv)
+
+                    to_lowest_v, to_lowest_u = -0.5 * qxy / qyy, -0.5 * qxy / qxx
+
+                    def on_column(u):
+                        return at(u, jnp.clip(to_lowest_v * u, v_first, v_last))
+
+                    def on_row(v):
+                        return at(jnp.clip(to_lowest_u * v, u_first, u_last), v)
+
+                    nearest = jnp.minimum(jnp.minimum(on_column(u_first), on_column(u_last)),
+                                          jnp.minimum(on_row(v_first), on_row(v_last)))
+                    centre_inside = ((u_first <= 0) & (u_last >= 0)
+                                     & (v_first <= 0) & (v_last >= 0))
+                    # A row that keeps a pixel has delta <= limit there, and the seed pixel
+                    # is at most ``seed`` pixels away, where delta is at most this.
+                    seed_exponent = limit + 2 * seed * jnp.sqrt(qxx * limit) + seed * seed * qxx
+
+                    def add(step_envelope):
+                        ax, ay = beams_ref[b, AX], beams_ref[b, AY]
+                        pxx, pxy, pyy = beams_ref[b, PXX], beams_ref[b, PXY], beams_ref[b, PYY]
+                        ar, ai = beams_ref[b, AR], beams_ref[b, AI]
+                        v = y - my
+                        u_seed = u_first + seed
+
+                        def factor(phase, decay):
+                            """``exp(-decay + i phase)``, or ``exp(i phase)`` for a direct envelope."""
+                            c, s = jnp.cos(phase), jnp.sin(phase)
+                            if not step_envelope:
+                                return c, s
+                            shrink = jnp.exp(-decay)
+                            return c * shrink, s * shrink
+
+                        cr, ci = factor(u_seed * ax + v * ay + u_seed * u_seed * pxx
+                                        + u_seed * v * pxy + v * v * pyy,
+                                        pair_decay(u_seed, v, qxx, qxy, qyy)[0])
+                        seed_r, seed_i = ar * cr - ai * ci, ar * ci + ai * cr
+                        # One pixel to the right the exponent grows by ``slope + curve``, one
+                        # pixel to the left by ``-slope + curve``, and each further pixel adds
+                        # ``2 curve`` to that growth.
+                        slope_phase, slope_decay = ax + pxy * v + 2 * pxx * u_seed, \
+                            qxy * v + 2 * qxx * u_seed
+                        kr, ki = factor(2 * pxx, 2 * qxx)
+                        sums = list(acc)
+
+                        def walk(pixels, fr, fi):
+                            gr, gi = seed_r, seed_i
+                            for j in pixels:
+                                if j != seed:
+                                    gr, gi = gr * fr - gi * fi, gr * fi + gi * fr
+                                    fr, fi = fr * kr - fi * ki, fr * ki + fi * kr
+                                decay = pair_decay(u_first + j, v, qxx, qxy, qyy)[0]
+                                keep = decay <= limit
+                                if step_envelope:
+                                    sums[2 * j] += jnp.where(keep, gr, 0.0)
+                                    sums[2 * j + 1] += jnp.where(keep, gi, 0.0)
+                                else:
+                                    att = jnp.where(keep, jnp.exp(-decay), 0.0)
+                                    sums[2 * j] += att * gr
+                                    sums[2 * j + 1] += att * gi
+
+                        walk(range(seed, n_px), *factor(slope_phase + pxx, slope_decay + qxx))
+                        walk(range(seed - 1, -1, -1),
+                             *factor(-slope_phase + pxx, -slope_decay + qxx))
+                        return tuple(sums)
+
+                    def add_touching():
+                        return lax.cond(seed_exponent <= MAX_SEED_EXPONENT,
+                                        lambda: add(True), lambda: add(False))
+
+                    return lax.cond(centre_inside | (nearest <= limit), add_touching,
+                                    lambda: acc)
+
+                return lax.fori_loop(jnp.int32(0), count, one_beam, acc)
+
+            return lax.cond(live, lambda: lax.fori_loop(jnp.int32(0), jnp.int32(n_bin_rows),
+                                                        bin_row, acc), lambda: acc)
+
+        zero = jnp.zeros((n_rows,), F64)
+        acc = lax.fori_loop(jnp.int32(0), jnp.int32(n_classes(spec)), one_class,
+                            (zero,) * (2 * n_px))
+        for j in range(n_px):
+            flat = rows * w_pad + seg * n_px + j
+            out_ref[0, flat] = acc[2 * j]
+            out_ref[1, flat] = acc[2 * j + 1]
+
+    out = launch(
+        kernel, out_shape=jax.ShapeDtypeStruct((2, n_blk * n_rows * w_pad), F64),
+        grid=(n_blk * n_seg,), warps=n_rows // 32, interpret=interpret, name="gaussian_blocks",
+    )(sorted_packed, plan.starts, plan.counts, meta, plan.class_count)
+    field = (out[0] + 1j * out[1]).reshape(n_blk * n_rows, w_pad)[:h, :w]
+    return field.reshape(1, h * w)
+
+
+def rows_call(sorted_packed, w_flat, plan, coords_padded, *, spec, nt, interpret):
+    """Sum over the sparse radius classes of the row kernel for every pixel.
+
+    The result is ``(max(nt, 1), P)`` complex.  One launch: a program owns ``rows.pixels``
+    pixels of a row and visits the classes in ascending order, skipping empty ones and the
+    ones that the block kernel renders.
     """
     h, w = spec.shape
     cfg = spec.render
@@ -55,7 +244,10 @@ def rows_call(sorted_packed, w_flat, plan, coords_padded, *, spec, nt, interpret
     n_seg = cdiv(w, t_p)
     w_pad = n_seg * t_p
     array_source = spec.source == "array"
-    meta = jnp.concatenate([plan.origin, plan.cell[:, None]], axis=1)
+    meta = _class_meta(plan, spec, nt)
+    # A footprint of half-height h spans at most floor(2 h / cell) + 2 bin rows, and the cell
+    # is at least h / bins_per_radius.
+    n_bin_rows = 2 * cfg.bins_per_radius + 2
     inputs = [sorted_packed] + ([w_flat] if nt else []) + [plan.starts, plan.counts, meta,
                                                             plan.class_count]
     if array_source:
@@ -82,22 +274,34 @@ def rows_call(sorted_packed, w_flat, plan, coords_padded, *, spec, nt, interpret
 
         def one_class(cls, acc):
             origin_x, origin_y, size = meta_ref[cls, 0], meta_ref[cls, 1], meta_ref[cls, 2]
+            reach_x, reach_y, major = meta_ref[cls, 3], meta_ref[cls, 4], meta_ref[cls, 5]
+            live = (members_ref[cls] > 0) & (meta_ref[cls, 6] == 0)
 
             def to_bin(v, o):
                 return jnp.clip(jnp.floor((v - o) / size), -2, bins + 1).astype(jnp.int32)
 
-            bx_lo = jnp.clip(to_bin(first, origin_x) - 1, 0, bins - 1)
-            bx_hi = jnp.clip(to_bin(last, origin_x) + 1, 0, bins - 1)
-            by0 = to_bin(y_i.astype(F64), origin_y)
+            y_f = y_i.astype(F64)
+            by_first = to_bin(y_f - reach_y, origin_y)
+            by_last = to_bin(y_f + reach_y, origin_y)
 
             def bin_row(i, acc):
                 # Empty classes are masked through the count: a loop bound read from memory
                 # here is miscompiled by Triton (wrong sums), a constant bound is not.
-                by = by0 + i.astype(jnp.int32) - 1
-                inside = (by >= 0) & (by < bins)
+                by = by_first + i.astype(jnp.int32)
+                inside = (by >= 0) & (by < bins) & (by <= by_last)
+                # A beam of this bin row is at least ``away`` from the pixel row in y, so its
+                # footprint reaches the pixels only along the chord of the
+                # disc of the semi-major axis.  One millionth of a pixel covers the rounding
+                # of the bin edges.
+                bottom = origin_y + by.astype(F64) * size
+                away = jnp.maximum(jnp.maximum(bottom - y_f, y_f - (bottom + size)) - 1e-6, 0.0)
+                chord = jnp.sqrt(jnp.maximum(major * major - away * away, 0.0))
+                half = jnp.minimum(reach_x, chord)
+                bx_lo = jnp.clip(to_bin(first - half, origin_x), 0, bins - 1)
+                bx_hi = jnp.clip(to_bin(last + half, origin_x), 0, bins - 1)
                 base = cls * (bins * bins) + jnp.clip(by, 0, bins - 1) * bins
                 start = starts_ref[base + bx_lo]
-                count = jnp.where(inside & (members_ref[cls] > 0),
+                count = jnp.where(inside & live,
                                   starts_ref[base + bx_hi] + counts_ref[base + bx_hi] - start, 0)
 
                 def tile(t, acc):
@@ -107,7 +311,8 @@ def rows_call(sorted_packed, w_flat, plan, coords_padded, *, spec, nt, interpret
 
                 return lax.fori_loop(jnp.int32(0), cdiv(count, t_b), tile, acc)
 
-            return lax.fori_loop(jnp.int32(0), jnp.int32(3), bin_row, acc)
+            return lax.cond(live, lambda: lax.fori_loop(jnp.int32(0), jnp.int32(n_bin_rows),
+                                                        bin_row, acc), lambda: acc)
 
         zero = jnp.zeros((t_p, t_b), F64)
         acc = lax.fori_loop(jnp.int32(0), jnp.int32(m), one_class, (zero,) * (2 * n_out))
@@ -136,6 +341,8 @@ def _pixel_major(sorted_packed, w, plan, coords, *, spec, interpret):
     if n_classes(spec):
         total = rows_call(sorted_packed, w_flat, plan, coords_padded, spec=spec, nt=nt,
                           interpret=interpret)
+        if _uses_blocks(spec, nt):
+            total = total + blocks_call(sorted_packed, plan, spec=spec, interpret=interpret)
     tiles = spec.render.tangent if nt else spec.render.forward
     part = dense.pixel_major_run(sorted_packed, coords, w, plan.dense_run, spec=spec,
                                  tiles=tiles, interpret=interpret,

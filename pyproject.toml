@@ -89,6 +89,8 @@ notebooks = [
 ]
 plotly = ["plotly>=5"]
 symbolic = ["sympy>=1.12"]
+# Components that integrate rays along the axis (temgym_core.components.ODEComponent).
+ode = ["diffrax>=0.7"]
 gpu = [
   # Linux CUDA 13 wheels support both x86_64 and aarch64.
   "jax[cuda13]>=0.10.2,<0.11; sys_platform == 'linux'",
@@ -97,6 +99,8 @@ gpu-cuda12 = [
   "jax[cuda12]>=0.10.2,<0.11; sys_platform == 'linux'",
 ]
 dev = [
+  # The tests of the ODE components skip without diffrax.
+  "diffrax>=0.7",
   "pytest>=8",
   "pytest-cov",
   "matplotlib>=3.8",

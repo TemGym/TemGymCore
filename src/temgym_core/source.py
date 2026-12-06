@@ -1244,3 +1244,46 @@ def sample_rays(mean, covariance, *, z, voltage, sample_power=18):
     """
     samples = np.asarray(mean) + _standard_normal_sobol(sample_power) @ np.linalg.cholesky(np.asarray(covariance)).T
     return Ray(*samples.T, z=z, pathlength=0.0, voltage=voltage)
+
+
+def fit_gaussian_lattice(target, *, width_over_step, kernel_tolerance=1e-13, ridge=1e-10):
+    """Return the amplitudes of a square lattice of equal Gaussians whose sum equals ``target``.
+
+    Parameters
+    ----------
+    target : array-like, shape (n, n)
+        The field to fit, sampled at the lattice points. Real or complex.
+    width_over_step : float
+        The 1/e amplitude radius of each Gaussian divided by the lattice step.
+    kernel_tolerance : float, default 1e-13
+        Gaussian overlaps smaller than this are left out, which makes the system banded.
+    ridge : float, default 1e-10
+        Added to the diagonal, so that the solve stays stable for wide Gaussians.
+
+    Returns
+    -------
+    amplitudes : numpy.ndarray, shape (n, n)
+        One amplitude per lattice point. The sum of the Gaussians with these amplitudes equals
+        ``target`` at every lattice point.
+
+    Notes
+    -----
+    The overlap of a Gaussian with its neighbours is a product of an x and a y factor, so the fit
+    is two banded solves, one along each axis. Ported from jax-gaussian-optics.
+    """
+    from scipy.linalg import solve_banded
+
+    values = np.asarray(target)
+    if values.ndim != 2 or values.shape[0] != values.shape[1]:
+        raise ValueError("target must be a square two-dimensional array.")
+    points = int(values.shape[0])
+    width = float(width_over_step)
+    band = min(points - 1, int(np.ceil(width * np.sqrt(-np.log(kernel_tolerance)))))
+    overlap = np.exp(-(np.arange(band + 1, dtype=float) / width) ** 2)
+    banded = np.zeros((2 * band + 1, points))
+    for offset in range(-band, band + 1):
+        banded[band + offset, max(0, -offset):min(points, points - offset)] = overlap[abs(offset)]
+    banded[band] += ridge
+    values = values.astype(np.result_type(values, np.float64), copy=False)
+    along_y = solve_banded((band, band), banded, values, check_finite=False)
+    return solve_banded((band, band), banded, along_y.T, check_finite=False).T

@@ -18,6 +18,7 @@ from .. import Degrees
 from ..gaussian import (
     FreeSpacePropagator,
     GaussianBeam,
+    _matvec,
     _pupil_action_to_spatial,
     apply_action_delta,
     taylor_expand,
@@ -26,7 +27,7 @@ from ..aberrations import (
     KrivanekCoeffs,
     SeidelCoeffs,
     Seidel_object_pos_aperture_pos,
-    W_krivanek,
+    W_krivanek_cartesian,
 )
 from ..constants import (
     compute_Rc_from_voltage,
@@ -41,7 +42,6 @@ from ._base import (
     GaussianActionComponent,
     _call_single_or_batched_gaussian,
     _matmat,
-    _matvec,
     _rotate_quadratic_form,
     _uses_default_log_transmission,
 )
@@ -153,11 +153,17 @@ class KrivanekLens(Lens):
     """Thin lens with Krivanek aberrations.
 
     Rays and Gaussian beamlets take the same local optical action, ``phase_shift``: the ideal
-    lens path plus the aberration function of the aperture position.
+    lens path plus the aberration function of the aperture position. The aberration function
+    is written in x and y, so its derivatives of every order exist on the axis.
+
+    The aberration angle is the position on the lens divided by the focal length. It equals
+    the angle of a ray at the object only when the object stands in the front focal plane.
+    There the coefficients have their textbook meaning. For another object distance
+    the same lens also gives aberrations that depend on the object position. Use
+    :func:`temgym_core.ray_map.ray_map` to read the aberrations that a column has at a plane.
     """
 
     coeffs: KrivanekCoeffs = dataclasses.field(default_factory=KrivanekCoeffs)
-    axis_eps: float = 1e-24
 
     def _call_gaussian(self, ray: GaussianBeam):
         # The aberration needs the generic local-action expansion rather than
@@ -171,24 +177,7 @@ class KrivanekLens(Lens):
         x = xy[..., 0] - self.x0
         y = xy[..., 1] - self.y0
         f = self.focal_length
-        rho2 = x * x + y * y
-
-        def _with_aberrations(_):
-            rho = jnp.sqrt(rho2)
-            phi = jnp.arctan2(y, x)
-            alpha = rho / f
-            return -0.5 * rho2 / f - W_krivanek(alpha, phi, self.coeffs)
-
-        def _on_axis(_):
-            # Quadratic terms retain a nonzero Hessian at the origin. Avoid
-            # polar-coordinate derivatives here without dropping astigmatism.
-            astigmatism = self.coeffs.C12 * (
-                (x*x-y*y)*jnp.cos(2*self.coeffs.phi12)
-                + 2*x*y*jnp.sin(2*self.coeffs.phi12)
-            )
-            return -0.5 * rho2 / f - 0.5 * (self.coeffs.C10*rho2 + astigmatism) / f**2
-
-        return lax.cond(rho2 > self.axis_eps, _with_aberrations, _on_axis, operand=None)
+        return -0.5 * (x * x + y * y) / f - W_krivanek_cartesian(x / f, y / f, self.coeffs)
 
 
 @jdc.pytree_dataclass
@@ -543,6 +532,11 @@ class RotatingLens(Component):
             rotated_ray
         )
 
+    def _call_series(self, series):
+        return Lens(z=self.z, focal_length=self.focal_length, x0=self.x0, y0=self.y0)(
+            series.with_frame_turned(jnp.deg2rad(self.rotation))
+        )
+
     def _call_gaussian(self, ray: GaussianBeam):
         return self._call_ray(ray)
 
@@ -684,6 +678,37 @@ class ElectromagneticLens(Component):
 
         out = self._focus(ray, self._apply_thin_lens_ray, FreeSpaceParaxial())
         return self._apply_rotation_ray(out, self.rotation_angle(ray.voltage))
+
+    def _focus_ray_with_fixed_settings(self, ray, stigmator_is_active, has_thickness):
+        """Focus a ray as ``_focus`` does, with the two choices of ``_focus`` made beforehand.
+
+        ``jax.experimental.jet`` has no rule for ``lax.cond``.
+        """
+        from ..propagator import FreeSpaceParaxial
+
+        focal_length = self.focal_length(ray.voltage)
+        fx, fy = self._stigmator_focal_lengths(ray.voltage)
+
+        def kick(beam, focal_scale):
+            if stigmator_is_active:
+                return self._apply_thin_stigmator(beam, focal_scale * fx, focal_scale * fy)
+            return self._apply_thin_lens_ray(beam, focal_scale * focal_length)
+
+        if has_thickness:
+            return kick(FreeSpaceParaxial()(kick(ray, 2.0), self.thickness), 2.0)
+        return kick(ray, 1.0)
+
+    def _call_series(self, series):
+        # Python makes the two choices below. The thickness and the stigmator strengths must
+        # therefore be plain numbers here. Values traced by jit or grad raise an error.
+        stigmator_is_active = bool(self._stigmator_is_active())
+        has_thickness = float(self.thickness) > 0.0
+        focused = series.through_in_laboratory(
+            lambda ray: self._focus_ray_with_fixed_settings(
+                ray, stigmator_is_active, has_thickness
+            )
+        )
+        return focused.with_frame_turned(self.rotation_angle(series.voltage))
 
     def _apply_thin_lens_gaussian(self, ray, focal_length):
         return Lens(
@@ -1005,6 +1030,8 @@ class FourierTransform:
     def __call__(self, ray: Ray) -> Ray:
         family = getattr(ray, "ray_family", "ray")
 
+        if family == "series":
+            return ray.through_in_laboratory(self)
         if family == "gaussian":
             fs = FreeSpacePropagator()
         else:

@@ -15,6 +15,7 @@ from ._base import (
     GaussianActionComponent,
     _regularize_L2k,  # noqa: F401 (used by tests)
 )
+from .ode import ODEComponent, RefractiveIndexLens
 from .planes import (
     Plane,
     ScanGrid,
@@ -48,6 +49,7 @@ from .deflection import (
 )
 from .actions import (
     SigmoidAperture,
+    RegularPolygonAperture,
     PhaseBiprism,
     ConstantPhaseShift,
     LinearPhaseShift,
@@ -73,6 +75,8 @@ from .interpolated import (
 __all__ = [
     "Component",
     "GaussianActionComponent",
+    "ODEComponent",
+    "RefractiveIndexLens",
     "DescanError",
     "Plane",
     "Lens",
@@ -99,6 +103,7 @@ __all__ = [
     "GlaserLens",
     "ABCDTransfer",
     "SigmoidAperture",
+    "RegularPolygonAperture",
     "ConstantPhaseShift",
     "LinearPhaseShift",
     "QuadraticPhaseShift",

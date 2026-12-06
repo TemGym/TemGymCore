@@ -175,11 +175,12 @@ def affine_from_grid(grid):
     matrix = getattr(grid, "pixels_to_metres_mat", None)
     if matrix is None:
         return None
-    return _affine_from_matrix(jnp.asarray(matrix))
+    return affine_from_matrix(matrix)
 
 
-def _affine_from_matrix(t):
-    """``J`` and ``o`` from the homogeneous map ``[y_m, x_m, 1] = t [y_px, x_px, 1]``."""
+def affine_from_matrix(pixels_to_metres_mat):
+    """Return ``(J, o)`` of ``(x, y) = J (ix, iy) + o`` from the 3 x 3 pixel-to-metre matrix."""
+    t = jnp.asarray(pixels_to_metres_mat)  # [y_m, x_m, 1] = t [y_px, x_px, 1]
     j = jnp.array([[t[1, 1], t[1, 0]], [t[0, 1], t[0, 0]]])
     o = jnp.array([t[1, 2], t[0, 2]])
     return j, o
@@ -187,7 +188,7 @@ def _affine_from_matrix(t):
 
 @partial(jax.jit, static_argnames=("shape", "flip_y"))
 def _affine_parts(centre, pixel_size, rotation, shape, flip_y):
-    return _affine_from_matrix(
+    return affine_from_matrix(
         pixels_to_metres_transform(centre, pixel_size, shape, flip_y, rotation)
     )
 

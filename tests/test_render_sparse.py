@@ -62,12 +62,14 @@ def predicate_mask(packed, coords, limit):
 # ---------------------------------------------------------------------------
 # Plan invariants (CPU)
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("bins_per_radius", [1, 3, 8])
 @pytest.mark.parametrize("seed,shape,margin", [(0, (37, 53), 30.0), (1, (16, 16), 80.0),
                                                (2, (1, 90), 10.0)])
-def test_plan_windows_bins_and_items_cover_every_pair_the_predicate_keeps(seed, shape, margin):
+def test_plan_windows_bins_and_items_cover_every_pair_the_predicate_keeps(seed, shape, margin,
+                                                                          bins_per_radius):
     n = 300
     _, packed, coords = mixed_bundle(seed, n, shape, margin)
-    config = config_for()
+    config = config_for(bins_per_radius=bins_per_radius)
     spec = sparse_spec(shape, config)
     plan = build_plan(packed, jnp.zeros(6), spec)
     limit = config.decay_limit
@@ -91,16 +93,28 @@ def test_plan_windows_bins_and_items_cover_every_pair_the_predicate_keeps(seed, 
     assert len(key) == n and np.all(np.diff(key) >= 0)
     assert np.array_equal(starts, np.cumsum(counts) - counts)
     cls, cell_index = key // bins**2, key % bins**2
-    origin, cell = np.asarray(plan.origin), np.asarray(plan.cell)
+    origin, cell, reach = np.asarray(plan.origin), np.asarray(plan.cell), np.asarray(plan.reach)
     active = np.asarray(footprints(packed, limit, shape)[2])[order]
     assert np.array_equal(cls >= m + 1, ~active)          # inactive beams are behind everything
     for pos in np.flatnonzero(cls < m):                   # sparse classes: candidate coverage
+        # The bins a pixel visits, as the row kernel computes them, contain the beam's bin.
         b, j = order[pos], cls[pos]
         by, bx = divmod(cell_index[pos], bins)
         pixels = np.flatnonzero(keep[:, b])
-        pixel_bx = np.clip(np.floor((ix[pixels] - origin[j, 0]) / cell[j]), -2, bins + 1)
-        pixel_by = np.clip(np.floor((iy[pixels] - origin[j, 1]) / cell[j]), -2, bins + 1)
-        assert np.all(np.abs(pixel_bx - bx) <= 1) and np.all(np.abs(pixel_by - by) <= 1)
+        x, y = ix[pixels], iy[pixels]
+        reach_x, reach_y, major = reach[j]
+
+        def to_bin(v, o):
+            return np.clip(np.floor((v - o) / cell[j]), -2, bins + 1)
+
+        by_first = to_bin(y - reach_y, origin[j, 1])
+        assert np.all((by_first <= by) & (by <= to_bin(y + reach_y, origin[j, 1])))
+        assert np.all(by - by_first < 2 * bins_per_radius + 2)
+        bottom = origin[j, 1] + by * cell[j]
+        away = np.maximum(np.maximum(bottom - y, y - (bottom + cell[j])) - 1e-6, 0.0)
+        half = np.minimum(reach_x, np.sqrt(np.maximum(major**2 - away**2, 0.0)))
+        assert np.all(np.clip(to_bin(x - half, origin[j, 0]), 0, bins - 1) <= bx)
+        assert np.all(bx <= np.clip(to_bin(x + half, origin[j, 0]), 0, bins - 1))
     # inactive beams keep no pixel at all
     assert not keep[:, order[cls == m + 1]].any()
     assert np.array_equal(np.asarray(plan.dense_run), [starts[m * bins**2], counts[m * bins**2]])
@@ -320,11 +334,11 @@ def test_bin_boundaries_are_covered():
 
 @pytest.mark.gpu
 def test_gpu_fuzz_sparse_kernels_against_dense_with_predicate(gpu):
-    """Random shapes (incl. 1xW, Hx1, 2x2), beams off the image, cutoffs, bins, classes and nt."""
+    """Random shapes (incl. 1xW, Hx1, 2x2), beams off the image, cutoffs, bins, reach, classes, nt."""
     from temgym_core.render.primitives import adjoint_map, tangent_map
 
     master = np.random.default_rng(2026)
-    for _ in range(8):
+    for _ in range(16):
         rng = np.random.default_rng(master.integers(1 << 30))
         h = int(rng.choice([1, 2, 3, 5, 13, 31, 64, 97]))
         w = int(rng.choice([1, 2, 7, 16, 33, 100, 129]))
@@ -338,6 +352,9 @@ def test_gpu_fuzz_sparse_kernels_against_dense_with_predicate(gpu):
         xy = jnp.asarray(np.column_stack([x.ravel(), y.ravel()]))
         config = RenderConfig(cutoff=float(rng.choice([1e-6, 1e-10, 1e-12])), nt_chunk=4,
                               bins_per_axis=int(rng.choice([4, 16, 64])),
+                              bins_per_radius=int(rng.choice([1, 2, 4, 8])),
+                              block_radius=[None, 32.0][int(rng.integers(2))],
+                              block_pixels=int(rng.choice([5, 16, 32])),
                               n_classes=int(rng.choice([1, 3, 6])), items=int(rng.choice([32, 512])))
         nt = int(rng.integers(1, 4))
         tdot = jnp.asarray(rng.normal(size=(nt,) + packed.shape))
@@ -351,6 +368,67 @@ def test_gpu_fuzz_sparse_kernels_against_dense_with_predicate(gpu):
         for a, b in zip(got, want):
             scale = max(float(jnp.max(jnp.abs(b))), 1e-300)
             assert float(jnp.max(jnp.abs(a - b))) <= 1e-11 * scale + 1e-14, (h, w, n, config)
+
+
+def turned_bundle(seed, shape, waist_x, waist_y, turn, tilt, chirp):
+    """Packed beamlets with envelope waists (px) along axes turned by up to ``turn`` (rad)."""
+    rng = np.random.default_rng(seed)
+    n = 400
+    packed = np.zeros((n, 12))
+    packed[:, 0] = rng.uniform(-10, shape[1] + 10, n)
+    packed[:, 1] = rng.uniform(-10, shape[0] + 10, n)
+    angle = turn * rng.uniform(-1, 1, n)
+    c, s = np.cos(angle), np.sin(angle)
+    along = 1 / (waist_x * rng.uniform(0.8, 1.25, n)) ** 2
+    across = 1 / (waist_y * rng.uniform(0.8, 1.25, n)) ** 2
+    packed[:, 5] = along * c * c + across * s * s
+    packed[:, 7] = 2 * (along - across) * c * s
+    packed[:, 9] = along * s * s + across * c * c
+    packed[:, 2:4] = tilt * rng.uniform(-1, 1, (n, 2))
+    packed[:, [4, 6, 8]] = chirp * rng.uniform(-1, 1, (n, 3))
+    phase = rng.uniform(0, 2 * np.pi, n)
+    packed[:, 10], packed[:, 11] = np.cos(phase), np.sin(phase)
+    return jnp.asarray(packed)
+
+
+# Waists along and across (px), largest turn (rad), tilt (rad/px), chirp (rad/px^2), cutoff.
+# The block kernel steps the envelope of a beamlet narrower than about 1.3 px across only
+# through the direct exponential.  A cutoff of 1e-300 puts the seed of a row near exp(-700).
+HARD_BUNDLES = {
+    "tilts near Nyquist": (25, 25, 0.0, 0.95 * np.pi, 0.02, 1e-12),
+    "strong chirp": (25, 25, 0.0, 1.0, 0.5, 1e-12),
+    "half a pixel wide, upright": (0.5, 40, 0.0, 1.0, 0.01, 1e-12),
+    "half a pixel wide, turned": (0.5, 40, np.pi, 1.0, 0.01, 1e-12),
+    "stepped envelope from a seed near exp(-500)": (1.8, 30, 0.05, 1.0, 0.01, 1e-12),
+    "long and turned, loose cutoff": (3, 300, np.pi, 1.0, 0.001, 1e-4),
+    "cutoff 1e-300": (8, 8, 0.0, 1.0, 0.01, 1e-300),
+}
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", list(HARD_BUNDLES))
+def test_gpu_block_kernel_matches_the_row_kernel_on_hard_bundles(gpu, name):
+    """The stepped factors of the block kernel agree with the direct ones of the row kernel."""
+    *bundle, cutoff = HARD_BUNDLES[name]
+    shape = (150, 200)
+    packed = turned_bundle(5, shape, *bundle)
+    edges = (16.0, 48.0, 96.0, 200.0, 400.0, 3000.0)
+    rows = evaluate_packed(packed, shape=shape, config=RenderConfig(
+        cutoff=cutoff, class_edges=edges, block_radius=None))
+    blocks = evaluate_packed(packed, shape=shape, config=RenderConfig(
+        cutoff=cutoff, class_edges=edges, block_radius=32.0))
+    assert float(jnp.max(jnp.abs(rows))) > 0
+    assert not np.array_equal(np.asarray(rows), np.asarray(blocks))
+    assert float(jnp.max(jnp.abs(blocks - rows))) <= 1e-12 * float(jnp.max(jnp.abs(rows)))
+
+
+def test_block_options_are_checked():
+    with pytest.raises(ValueError, match="block_rows"):
+        RenderConfig(block_rows=48)
+    with pytest.raises(ValueError, match="block_pixels"):
+        RenderConfig(block_pixels=1)
+    with pytest.raises(ValueError, match="block_radius"):
+        RenderConfig(block_radius=16.0)
 
 
 # ---------------------------------------------------------------------------

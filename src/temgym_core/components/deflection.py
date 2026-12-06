@@ -14,12 +14,13 @@ from .. import Degrees
 from ..gaussian import (
     FreeSpacePropagator,
     GaussianBeam,
+    _matvec,
 )
 from ..ray import Ray
 
 
 
-from ._base import Component, _matvec, _rotate_quadratic_form
+from ._base import Component, _rotate_quadratic_form
 
 
 # Steering, rotation and scanning
@@ -128,6 +129,9 @@ class Rotator(Component):
         new_dx = ray.dx * cos_a - ray.dy * sin_a
         new_dy = ray.dx * sin_a + ray.dy * cos_a
         return ray.derive(x=new_x, y=new_y, dx=new_dx, dy=new_dy)
+
+    def _call_series(self, series):
+        return series.with_frame_turned(jnp.deg2rad(self.angle))
 
     def _call_gaussian(self, ray: GaussianBeam):
         cos_a, sin_a = self._rotation()

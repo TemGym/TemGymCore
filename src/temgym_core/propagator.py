@@ -81,19 +81,22 @@ class FreeSpaceParaxial(BasePropagator):
         return cls.propagate(ray, distance)
 
 
-class FreeSpaceDirCosine(BasePropagator):
-    """Free-space propagation using direction cosines (L, M, N).
+class FreeSpaceExact(BasePropagator):
+    """Free-space propagation without a small-angle approximation.
 
     Notes
     -----
-    Handles larger angles than paraxial model. Updates: x += (L/N)*d,
-    y += (M/N)*d, z += d, pathlength += (N - 1)*d, the excess of the exact path
-    over the axial distance. Not currently integrated with ABCD-based matrices
-    in this repo.
+    ``dx`` and ``dy`` are transverse momenta (see :class:`temgym_core.ray.Ray`). With
+    c = sqrt(1 - dx**2 - dy**2), the cosine of the angle to the axis, the updates are
+    x += d*dx/c, y += d*dy/c, z += d, pathlength += d*(1/c - 1): a straight line and the
+    excess of its length over the axial distance. :class:`FreeSpaceParaxial` keeps the
+    first terms of these, d*dx and d*(dx**2 + dy**2)/2. Use this propagator with a
+    component that follows the full equations of motion, such as
+    :class:`temgym_core.components.RefractiveIndexLens`.
     """
     @staticmethod
     def propagate(ray: "Ray", distance: float):
-        """Propagate using direction cosines.
+        """Propagate a ray by `distance` metres along straight lines.
 
         Parameters
         ----------
@@ -105,16 +108,14 @@ class FreeSpaceDirCosine(BasePropagator):
         Returns
         -------
         ray : Ray
-            Propagated ray with direction-cosine model.
+            Propagated ray.
         """
-        N = np.sqrt(1 + ray.dx**2 + ray.dy**2)
-        L = ray.dx / N
-        M = ray.dy / N
+        cosine = jnp.sqrt(1 - ray.dx**2 - ray.dy**2)
         return ray.derive(
-            x=ray.x + L / N * distance,
-            y=ray.y + M / N * distance,
-            z=ray.z * ray._one + distance,
-            pathlength=ray.pathlength + distance * (N - 1),
+            x=ray.x + ray.dx / cosine * distance,
+            y=ray.y + ray.dy / cosine * distance,
+            z=ray.z + distance,
+            pathlength=ray.pathlength + distance * (1 / cosine - 1),
         )
 
     @classmethod

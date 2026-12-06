@@ -1,26 +1,52 @@
 # Concepts and conventions
 
-## One column, two representations
+## One column, four representations
 
-A **column** is a sequence of components ordered along $z$. The same components serve two
+A **column** is a sequence of components ordered along $z$. The same components serve four
 representations of a beam:
 
 | Representation | Object | Use it for | Status |
 |---|---|---|---|
 | Ray | `Ray` | geometry, ABCD matrices, checking a column quickly | available |
-| Gaussian beamlets | `GaussianBeam` | coherent images from summed beamlets | available; plain JAX, every derivative |
+| Series ray | `SeriesRay` | everything about the rays near one ray: transfer matrix, aberrations, and an image from them | available |
+| Gaussian beamlets | `GaussianBeam` | coherent images from $10^5$ to $10^6$ beamlets | available, with first-order gradients through the GPU renderers |
+| Sampled wavefront | `Wavefront`: complex array on a `Lattice` | Collins-integral propagation between planes, imported arrays, independent checks | available; experimental |
 
-`run_to_end` carries a ray or a bundle of beamlets from its current plane to each component in
-turn. Between components it applies free-space propagation, and a finite component such as a
+`run_to_end` carries a ray, a series ray or a bundle of beamlets from its current plane to each
+component in turn. Between components it applies free-space propagation, and a finite component such as a
 solenoid handles its own body.
 
 ## Rays and ABCD matrices
 
-A `Ray` carries position $(x, y)$, slope $(\theta_x, \theta_y)$, axial position $z$, excess
-optical path and accelerating voltage. `run.column_matrix` differentiates the native ray
+A `Ray` carries position $(x, y)$, transverse momentum `dx`, `dy` (the slope $(\theta_x,
+\theta_y)$ for small angles), axial position $z$, excess optical path and accelerating voltage. `run.column_matrix` differentiates the native ray
 propagation to give the $5\times5$ matrix of any span of components, acting on
 $[x, y, \theta_x, \theta_y, 1]$; the trailing 1 lets it carry offsets. The matrix is exact for
 linear optics and a local linearisation otherwise, so it is never derived by hand.
+
+A ray also carries an `amplitude`, 1 at the start. An absorbing component, such as an aperture,
+multiplies it by its field transmission at the ray. `Detector.intensity_image` adds the intensity
+`amplitude**2` of each ray to the pixel it reaches. That is the image of geometric optics: a ray
+has no phase and no width, so it shows no diffraction.
+
+## Series rays, ray maps and the ray integral
+
+A `SeriesRay` is one ray together with its derivatives along a direction of start values, to a
+chosen order. It goes through `run_to_end` like a ray. A thin component needs no code for it:
+`jax.experimental.jet` is applied to the ray code of the component. A component that solves an
+ODE (`ODEComponent`) integrates the derivatives together with the ray.
+
+`ray_map` runs series rays along enough directions and returns a `RayMap`: the position, the
+momentum and the pathlength at the end of the column as polynomials of the four start values, to
+fifth order by default. `RayMap.matrix` is the transfer matrix. `ray_integral` makes the complex
+wave on a detector from a `RayMap` and the wave just after the object, at an image plane, at a
+diffraction plane or between them. It suits a smooth column, such as lenses with aberrations.
+An aperture or a specimen is not part of a ray map: it belongs in the object wave, or in
+Gaussian beamlets.
+
+A series ray lives in rotating coordinates. A magnetic lens or a `Rotator` adds its image
+rotation to the `frame_angle` of the series ray and does not mix $x$ and $y$.
+`SeriesRay.in_laboratory_frame` gives laboratory coordinates.
 
 ## Gaussian beamlets
 

@@ -3,15 +3,17 @@
 This page is for contributors. It says what the package is made of and which rules keep it
 understandable. Items marked **planned** are on the road to 0.1.0 and are not yet in the code.
 
-## One column, two representations
+## One column, four representations
 
-A microscope column is a sequence of `Component`s. The same components serve two
+A microscope column is a sequence of `Component`s. The same components serve four
 representations of a beam:
 
 | Representation | Object | Role | Status |
 |---|---|---|---|
 | Ray | `Ray` | geometry, ABCD via `run.column_matrix`, Taylor maps | available |
-| Gaussian beamlets | `GaussianBeam` | coherent beamlets, images via `evaluate_gaussians` | available; plain JAX, every derivative |
+| Series ray | `SeriesRay`: one ray and its derivatives along a direction of start values | the ray map of a column to fifth order (`ray_map`): transfer matrix, aberrations, pathlength polynomial; images from it with `ray_integral` | available |
+| Gaussian beamlets | `GaussianBeam` | $10^5$–$10^6$ coherent beamlets, images via `evaluate_gaussians` | available; first-order gradients through the GPU renderers |
+| Sampled wavefront | `Wavefront`: complex array + `Lattice` + voltage | Collins-integral propagation between planes, imported arrays, independent reference | available; **experimental** |
 
 Rules that tie them together:
 
@@ -26,6 +28,7 @@ Rules that tie them together:
 | Responsibility | Modules |
 |---|---|
 | Rays, propagation | `ray`, `run`, `propagator`, `transfer_matrices`, `coordinate_transforms` |
+| Series rays | `series` (`SeriesRay`), `ray_map` (`ray_map`, `RayMap`), `ray_integral`, `components/ode` (`ODEComponent`, `RefractiveIndexLens`) |
 | Components | `components/` (`planes`, `lenses`, `deflection`, `actions`, `specimens`, `interpolated`) |
 | Gaussian beamlets | `gaussian`, `source`, `evaluate`, `grid` |
 | Simulated microscope behind PyJEM | `pyjem_simulator/` (takes any column of components as its hidden optics; nothing in the package imports it) |

@@ -7,11 +7,13 @@ kernels.  Everything is jittable; nothing synchronises with the host.
 Radius classes
     Each beamlet is classified by the half-width of its cutoff footprint (the largest
     half-extent of the ellipse ``delta <= -ln(cutoff)`` along a detector axis, in pixels).
-    Class ``j`` holds radii up to the ``j``-th edge; every class gets its own bin grid whose
-    cell is the largest radius of its members, so a pixel's candidates are the beams in the
-    3 x 3 bins around it whatever the spread of widths in the bundle.  Beamlets wider than the
-    last edge, or with a non-positive-definite envelope, form the final *dense* class, which
-    every pixel sums over.
+    Class ``j`` holds radii up to the ``j``-th edge.  Every class has its own bin grid.  Its
+    cell is the largest radius of its members divided by ``config.bins_per_radius``.  A pixel's
+    candidates are the beams of the bins that the largest footprint of the class can reach from
+    that pixel.  These are the bin rows within the largest half-height.  In every bin row they
+    are the bins within the largest half-width and within the chord of the disc of the largest
+    semi-major axis.  Beamlets wider than the last edge, or with a non-positive-definite
+    envelope, form the final *dense* class, which every pixel sums over.
 Culling
     A beamlet whose footprint box contains no pixel centre of the detector is *inactive*: it is
     sorted behind all classes and never visited, so it costs nothing beyond the sort.
@@ -53,6 +55,9 @@ class RenderPlan(NamedTuple):
         Bin grid origin of every sparse class (pixel-index frame).
     cell : array, shape (n_classes,)
         Bin cell size of every sparse class (pixels).
+    reach : array, shape (n_classes, 3)
+        Largest footprint half-width, half-height and semi-major axis of the members of every
+        sparse class (pixels, with the safety margin of the windows).
     class_count : array, shape (n_classes,)
         Beams in every sparse class.
     dense_run : array, shape (2,)
@@ -71,6 +76,7 @@ class RenderPlan(NamedTuple):
     counts: jax.Array
     origin: jax.Array
     cell: jax.Array
+    reach: jax.Array
     class_count: jax.Array
     dense_run: jax.Array
     windows: jax.Array
@@ -101,8 +107,10 @@ def footprints(index_packed, limit, shape):
     Returns
     -------
     tuple
-        ``(radius, window, active)``.  ``radius`` is the largest axis half-width of the
-        footprint (``inf`` when the envelope is not strictly positive definite), ``window`` the
+        ``(radius, window, active, extent)``.  ``radius`` is the largest axis half-width of the
+        footprint (``inf`` when the envelope is not strictly positive definite), ``extent``
+        the ``(N, 3)`` half-width, half-height and semi-major axis of the footprint (zero when
+        the envelope is not strictly positive definite), ``window`` the
         ``(N, 4)`` integer box ``(x_lo, x_hi, y_lo, y_hi)`` clipped to the detector (the whole
         detector for non-positive-definite envelopes), ``active`` whether the box is non-empty
         and the row finite.  Boxes carry a small safety margin, so they are supersets of the
@@ -129,11 +137,18 @@ def footprints(index_packed, limit, shape):
     active = jnp.all(jnp.isfinite(index_packed), axis=1) & ~empty
     window = jnp.where(active[:, None], window, jnp.array([w, -1, h, -1], jnp.int32)[None, :])
     radius = jnp.where(positive, jnp.maximum(hx, hy), jnp.inf)
-    return radius, window, active
+    # The footprint lies inside the disc of its semi-major axis, sqrt(limit / smallest
+    # eigenvalue).  The smallest eigenvalue is det / largest eigenvalue, which avoids the
+    # cancellation of mean - difference for a very elongated footprint.
+    largest = 0.5 * (qxx + qyy) + jnp.hypot(0.5 * (qxx - qyy), 0.5 * qxy)
+    major = jnp.sqrt(limit * jnp.where(positive, largest, 1.0) / safe) * (1 + WINDOW_MARGIN) \
+        + WINDOW_MARGIN
+    extent = jnp.where(positive[:, None], jnp.stack([hx, hy, major], axis=1), 0.0)
+    return radius, window, active, extent
 
 
-def _class_bins(index_packed, radius, cls, m, bins):
-    """Per-class bin origin and cell size (dynamic, from the members of each class).
+def _class_bins(index_packed, extent, cls, m, bins, bins_per_radius):
+    """Per-class bin origin, cell size and reach (dynamic, from the members of each class).
 
     Masked reductions over a ``(classes, beams)`` broadcast: unlike scatter-min/max they do not
     serialise the many beams that share a class.
@@ -146,12 +161,13 @@ def _class_bins(index_packed, radius, cls, m, bins):
     cx, cy = index_packed[:, MX], index_packed[:, MY]
     lo_x, lo_y = reduce(cx, jnp.inf, jnp.min), reduce(cy, jnp.inf, jnp.min)
     hi_x, hi_y = reduce(cx, -jnp.inf, jnp.max), reduce(cy, -jnp.inf, jnp.max)
-    reach = reduce(radius, 0.0, jnp.max)
+    reach = jnp.stack([reduce(extent[:, j], 0.0, jnp.max) for j in range(3)], axis=1)
     occupied = jnp.isfinite(lo_x)
     origin = jnp.stack([jnp.where(occupied, lo_x, 0.0), jnp.where(occupied, lo_y, 0.0)], axis=1)
     span = jnp.where(occupied, jnp.maximum(hi_x - lo_x, hi_y - lo_y), 0.0)
-    cell = jnp.maximum(reach * (1 + 1e-12), span / (bins - 1))
-    return origin, jnp.where(occupied & (cell > 0), cell, 1.0)
+    radius = jnp.maximum(reach[:, 0], reach[:, 1])
+    cell = jnp.maximum(radius * (1 + 1e-12) / bins_per_radius, span / (bins - 1))
+    return origin, jnp.where(occupied & (cell > 0), cell, 1.0), reach
 
 
 def _work_items(windows, lanes, extra, min_steps):
@@ -211,7 +227,7 @@ def build_plan(packed, affine, spec):
     else:
         frame = to_index_space(packed, lax.stop_gradient(affine[:4].reshape(2, 2)),
                                lax.stop_gradient(affine[4:]))
-    radius, window, active = footprints(frame, cfg.decay_limit, spec.shape)
+    radius, window, active, extent = footprints(frame, cfg.decay_limit, spec.shape)
 
     if m:
         edge_array = jnp.asarray(edges, jnp.float64)
@@ -222,7 +238,7 @@ def build_plan(packed, affine, spec):
     cls = jnp.where(active, cls, m + 1).astype(jnp.int32)
 
     stride = bins * bins
-    origin, cell = _class_bins(frame, radius, cls, m, bins)
+    origin, cell, reach = _class_bins(frame, extent, cls, m, bins, cfg.bins_per_radius)
     key = cls * stride
     if m:
         cls_safe = jnp.minimum(cls, m - 1)
@@ -238,5 +254,5 @@ def build_plan(packed, affine, spec):
     windows = window[order]
     lanes = 32 * cfg.window_warps
     first, count, beam, lo, hi = _work_items(windows, lanes, cfg.items, cfg.item_steps)
-    return RenderPlan(order, starts, counts, origin, cell, class_count, dense_run, windows,
+    return RenderPlan(order, starts, counts, origin, cell, reach, class_count, dense_run, windows,
                       first, count, beam, lo, hi)

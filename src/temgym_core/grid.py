@@ -282,13 +282,51 @@ class Grid:
         _count_in_bounds(np.asarray(yy), np.asarray(xx), acc)
         return acc
 
+    def intensity_image(self, ray: Ray) -> np.ndarray:
+        """Add the intensity of each ray to the pixel that the ray reaches.
 
-def _count_in_bounds(px_y, px_x, buffer):
-    """Add one count per sample to its detector pixel; out-of-bounds samples are ignored."""
+        Parameters
+        ----------
+        ray : Ray
+            One or more rays at the plane of this grid.
+
+        Returns
+        -------
+        image : numpy.ndarray, shape ``self.shape``, dtype float
+            Sum of ``ray.amplitude**2`` over the rays in each pixel. Rays outside the grid
+            add nothing.
+
+        Notes
+        -----
+        This is the image of geometric optics. An aperture darkens it through the amplitude
+        of the rays. It shows no diffraction, because a ray has no phase.
+
+        Examples
+        --------
+        >>> from temgym_core.components import Detector
+        >>> det = Detector(z=0., pixel_size=(1e-3, 1e-3), shape=(4, 4))
+        >>> float(det.intensity_image(det.ray_at_grid(1.0, 2.0).derive(amplitude=0.5)).sum())
+        0.25
+        """
+        yy, xx = self.ray_to_grid(ray, cast=True)
+        yy, xx = np.atleast_1d(np.asarray(yy)), np.atleast_1d(np.asarray(xx))
+        intensity = np.broadcast_to(np.asarray(ray.amplitude, dtype=float) ** 2, yy.shape)
+        image = np.zeros(self.shape, dtype=float)
+        _count_in_bounds(yy, xx, image, weights=intensity)
+        return image
+
+
+def _count_in_bounds(px_y, px_x, buffer, weights=None):
+    """Add each sample to its detector pixel, as one count or as its weight.
+
+    Out-of-bounds samples are ignored.
+    """
     h, w = buffer.shape
     inside = (px_y >= 0) & (px_y < h) & (px_x >= 0) & (px_x < w)
     counts = np.bincount(
-        (px_y[inside] * w + px_x[inside]).astype(np.intp), minlength=h * w
+        (px_y[inside] * w + px_x[inside]).astype(np.intp),
+        weights=None if weights is None else weights[inside],
+        minlength=h * w,
     )
     buffer += counts.reshape(h, w).astype(buffer.dtype)
 

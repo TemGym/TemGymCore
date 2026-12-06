@@ -171,11 +171,30 @@ def test_ray_pathlength_is_excess_over_axial_distance():
     np.testing.assert_allclose(float(out.pathlength), 0.5 * 0.8 * slope_sq, rtol=1e-12)
 
 
-def test_absorbing_aperture_passes_rays_through():
-    """Rays carry no amplitude, so an aperture leaves them alone (a beamlet recentres instead)."""
+def test_absorbing_aperture_dims_a_ray_and_leaves_its_path():
+    """An aperture multiplies the amplitude of a ray by its transmission there (a beamlet also
+    recentres)."""
     aperture = SigmoidAperture(z=0.0, radius=1e-3, edge_width=1e-4)
     ray, _ = pair()
-    assert chief(aperture(ray)).tolist() == chief(ray).tolist()
+    out = aperture(ray)
+    assert chief(out).tolist() == chief(ray).tolist()
+    transmission = np.exp(aperture.log_transmission(jnp.stack([ray.x, ray.y])))
+    np.testing.assert_allclose(out.amplitude, transmission, rtol=1e-12)
+    assert 0.0 < float(out.amplitude) <= 1.0
+
+
+def test_rays_through_an_aperture_give_its_geometric_image():
+    aperture = SigmoidAperture(z=0.0, radius=3e-6, edge_width=1e-7, sharpness=12.0)
+    detector = Detector(z=0.8, pixel_size=(1e-6, 1e-6), shape=(11, 11))
+    points = (np.arange(22) - 10.5) * 0.5e-6
+    x, y = (axis.ravel() for axis in np.meshgrid(points, points))
+    rays = Ray(x=jnp.array(x), y=jnp.array(y), dx=jnp.zeros(x.size), dy=jnp.zeros(x.size),
+               z=jnp.zeros(x.size), pathlength=jnp.zeros(x.size))
+    column = (aperture, Lens(z=0.4, focal_length=0.2), detector)
+    image = detector.intensity_image(run_to_end(rays, column))
+    np.testing.assert_allclose(image[5, 5], 4.0, rtol=1e-6)
+    assert image[0, 0] < 1e-6 and image[5, 0] < 1e-6
+    np.testing.assert_array_equal(detector.into_image(run_to_end(rays, column)), 4)
 
 
 def test_deflection_biprism_kick_is_the_gradient_of_its_path():

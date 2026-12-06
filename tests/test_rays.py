@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from jax import value_and_grad
 from temgym_core.run import custom_jacobian_matrix
 from temgym_core.ray import Ray
-from temgym_core.propagator import FreeSpaceParaxial, FreeSpaceDirCosine
+from temgym_core.propagator import FreeSpaceExact, FreeSpaceParaxial
 
 
 def test_propagate_zero_distance():
@@ -54,26 +54,21 @@ def test_propagate_gradient_no_ray_one():
     np.testing.assert_allclose(grad, 0.0, atol=1e-12)
 
 
-def test_propagate_dir_cosine():
-    x0, y0, dx0, dy0, z0, pl0 = 1.0, -1.0, 2.0, 3.0, 0.5, 10.0
-    ray = Ray(x=x0, y=y0, dx=dx0, dy=dy0, z=z0, pathlength=pl0)
-    d = np.random.uniform(-10, 10.0)
-    # Compute expected using direction cosines
-    N = math.sqrt(1.0 + dx0**2 + dy0**2)
-    L = dx0 / N
-    M = dy0 / N
-    expected_x = x0 + (L / N) * d
-    expected_y = y0 + (M / N) * d
-    expected_z = z0 + d
-    expected_pl = pl0 + d * (N - 1)
+def test_exact_drift_is_a_straight_line_with_its_length():
+    x0, y0, px, py, z0, pl0 = 1.0, -1.0, 0.3, -0.4, 0.5, 10.0
+    ray = Ray(x=x0, y=y0, dx=px, dy=py, z=z0, pathlength=pl0)
+    d = 2.5
+    cosine = math.sqrt(1.0 - px**2 - py**2)
 
-    new = FreeSpaceDirCosine()(ray, d)
-    np.testing.assert_allclose(new.x, expected_x, atol=1e-6)
-    np.testing.assert_allclose(new.y, expected_y, atol=1e-6)
-    np.testing.assert_allclose(new.dx, dx0, atol=1e-6)
-    np.testing.assert_allclose(new.dy, dy0, atol=1e-6)
-    np.testing.assert_allclose(new.z, expected_z, atol=1e-6)
-    np.testing.assert_allclose(new.pathlength, expected_pl, atol=1e-6)
+    new = FreeSpaceExact()(ray, d)
+    np.testing.assert_allclose(new.x, x0 + d * px / cosine, rtol=1e-14)
+    np.testing.assert_allclose(new.y, y0 + d * py / cosine, rtol=1e-14)
+    np.testing.assert_allclose(new.z, z0 + d, rtol=1e-14)
+    np.testing.assert_allclose(new.dx, px, rtol=1e-14)
+    np.testing.assert_allclose(new.dy, py, rtol=1e-14)
+    length = math.hypot(d, new.x - x0, new.y - y0)
+    np.testing.assert_allclose(new.pathlength, pl0 + length - d, rtol=1e-14)
+    np.testing.assert_allclose(ray.slope_x, px / cosine, rtol=1e-14)
 
 
 def test_propagate_jacobian_matrix():

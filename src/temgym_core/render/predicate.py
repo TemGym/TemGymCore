@@ -36,6 +36,25 @@ def support_limit(cutoff):
     return None if cutoff is None else -math.log(cutoff)
 
 
+def pair_decay(u, v, qxx, qxy, qyy):
+    """Envelope exponent ``delta`` for offsets ``(u, v)`` and the squares it needs.
+
+    Parameters
+    ----------
+    u, v : array
+        Pixel-minus-centre offsets; any broadcastable shapes.
+    qxx, qxy, qyy : array
+        Packed envelope columns, broadcastable against the offsets.
+
+    Returns
+    -------
+    tuple of array
+        ``(delta, uu, uv, vv)``.
+    """
+    uu, uv, vv = u * u, u * v, v * v
+    return uu * qxx + uv * qxy + vv * qyy, uu, uv, vv
+
+
 def pair_terms(u, v, ax, ay, pxx, pxy, pyy, qxx, qxy, qyy, limit):
     """Real and imaginary parts of ``g`` for offsets ``(u, v)`` and the squares they need.
 
@@ -53,9 +72,8 @@ def pair_terms(u, v, ax, ay, pxx, pxy, pyy, qxx, qxy, qyy, limit):
     tuple of array
         ``(g_re, g_im, uu, uv, vv)``; pairs failing the predicate give ``g = 0`` exactly.
     """
-    uu, uv, vv = u * u, u * v, v * v
+    decay, uu, uv, vv = pair_decay(u, v, qxx, qxy, qyy)
     phase = u * ax + v * ay + uu * pxx + uv * pxy + vv * pyy
-    decay = uu * qxx + uv * qxy + vv * qyy
     att = jnp.exp(-decay)
     if limit is not None:
         att = jnp.where(decay <= limit, att, 0.0)

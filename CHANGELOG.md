@@ -52,6 +52,33 @@ All notable changes to this project are documented here. The format follows
   rotation is the same. The lens is not thin. A fourth-order Runge-Kutta integration across
   the field gives its centre-to-centre ray map, so a strong lens can focus less than a thin
   lens of the same field. The lens accepts rays only.
+- `Ray.amplitude` (default 1): an absorbing component, such as `SigmoidAperture`, multiplies it
+  by its field transmission at the ray. `Detector.intensity_image(rays)` adds `amplitude**2` of
+  each ray to the pixel it reaches, the image of geometric optics. Until now an aperture left
+  rays unchanged, so a ray picture did not show it.
+- `SeriesRay` (`temgym_core.series`): a third kind of beam beside `Ray` and `GaussianBeam`. It
+  carries one ray and the derivatives of that ray along a direction of start values, and it
+  runs through `run_to_end` and every component. Thin components need no new code: the base
+  class applies `jax.experimental.jet` to their ray code. A series ray lives in rotating
+  coordinates: `Rotator`, `RotatingLens` and `ElectromagneticLens` add their image rotation to
+  its `frame_angle` and do not mix x and y; `in_laboratory_frame()` gives laboratory
+  coordinates.
+- `ray_map` and `RayMap` (`temgym_core.ray_map`): the position, momentum and pathlength at the end
+  of a column as polynomials of the start values, to fifth order by default, with the
+  first-order matrix as `RayMap.matrix`.
+- `RefractiveIndexLens` (`temgym_core.components`): an `ODEComponent` for a lens given by its
+  refractive index, with Hamilton's equations for H = -sqrt(n**2 - p**2) and no small-angle
+  approximation. `FreeSpaceExact` (`temgym_core.propagator`) is the exact free-space drift
+  that belongs to it. `ray_map` takes a `propagator`.
+- `Ray.slope_x` and `Ray.slope_y`: the slopes of a ray from its momenta.
+- `ray_integral` (`temgym_core.ray_integral`): the complex wave on a `Detector` from an object
+  wave, through the `RayMap` of a column, at an image plane, a diffraction plane or between.
+  It chooses between two kernels, follows image rotation through the rotating frame, and sets
+  its integration step from the fastest oscillation of the integrand. The object wave comes
+  with the grid it is sampled on, a `Detector` at the object plane.
+- `ODEComponent` (`temgym_core.components`): base class for a component that integrates rays
+  along the axis with diffrax (new optional extra `ode`). A `SeriesRay` is integrated together
+  with its derivatives, which keeps them under the step control of the solver.
 - `temgym_core.render`: the differentiable GPU renderer behind `evaluate_gaussians`. Three JAX
   primitives (forward field, tangent map, adjoint map) with hand-written Pallas/Triton float64
   kernels make `method="sparse"` and `method="dense"` first-order differentiable with `jit`,
@@ -105,10 +132,57 @@ All notable changes to this project are documented here. The format follows
 - Optional extras: `plot`, `widgets`, `notebooks`, `plotly`, `symbolic`, `gpu`,
   `gpu-cuda12`, `dev`, `docs`.
 
+- `RegularPolygonAperture` (`temgym_core.components`): a field stop shaped as a regular polygon
+  with a smooth edge. `fit_gaussian_lattice` (`temgym_core.source`): the weights of a lattice of
+  Gaussian beamlets that reproduce a sampled target.
+- `diagnose_gaussian_action_sampling` (`temgym_core.sampling_diagnostics`): for each beamlet at a
+  thin component, the phase and the log amplitude that the second-order update leaves out. It
+  says where beamlets are too wide for a component.
+- `examples/gaussian_beams/`: six notebooks at 200 kV, each checked against a wave calculation:
+  aperture diffraction (01), a bar target in amplitude and phase (03), Zernike aberrations of a
+  probe (04), off-axis Seidel aberrations (05), an off-axis hologram through six elements (06)
+  and a point source through a smooth aperture (07). `full_column_hologram.ipynb`: a hologram
+  through the whole example column from ten million beamlets.
+- `examples/three_beams_one_column.ipynb`: a `Ray`, a `GaussianBeam` and a `SeriesRay` through one
+  column, and the three results side by side. `examples/series_ray/single_ray_imaging.ipynb`: the
+  transfer matrix and images of a two-lens column from one ray.
+- `tests/test_three_image_methods.py`: the ray integral, the Gaussian beamlets and the sampled
+  wave give the same complex wave on one column, at an image plane and at a diffraction plane.
+
 ### Changed
 - In the simulated microscope, `EOS3.GetCurrentMagSelectorID` returns the selector index as an
   integer, as PyJEM does, not `[index, value]`. A detector's `BinningSize` and
   `OutputImageInformation.ImageSize` are `{Width, Height}` mappings, as in PyJEM, not integers.
+- Gaussian beamlets go through a column about five times faster on a GPU. The free-space step,
+  the lens rotation and the thin-element update now do their 2 by 2 matrix algebra entry by entry,
+  which the GPU fuses into one pass over the bundle; the results agree with the old ones to 1e-14.
+  Ten million beamlets through the ten elements of the example column take 0.15 s (0.77 s before).
+- `evaluate_gaussians` on a `Detector` packs the bundle and builds the pixel map inside one compiled
+  call. A plain call no longer pays about 40 ms of dispatch per image: 100 000 beamlets of waist
+  2.5 px render in 6 ms (49 ms before), and ten million in 0.11 s (0.22 s before).
+- The sparse renderer looks for the beamlets near a pixel in finer bins. `RenderConfig` has a new
+  option `bins_per_radius` (default 4; 1 is the old 3 by 3 search), and a pixel visits only the bins
+  inside the largest footprint of a radius class. Ten million beamlets of waist 2.5 px render 1.5
+  times faster, and beamlets wide on the detector 1.7 to 2 times faster. The image is the same
+  truncated sum. `RenderPlan` gains the field `reach`.
+- The sparse Gaussian renderer has a second forward kernel, the block kernel, for beamlets
+  that are wide on the detector. It is the default for beamlets of 32 px or more
+  (`RenderConfig.block_radius`; `None` turns it off). A GPU program owns a block of rows, visits the beamlets one at a time and steps the
+  complex factor of a beamlet along each pixel row with two complex products. Ten million
+  beamlets through the example column: 11 ms against 35 ms for the render, 17 ms a frame.
+  Round beamlets of waist 6.5 to 40 px: 1.1 to 1.7 times faster. Both kernels are equally close
+  to a sum in quadruple precision; they round differently, by about 1e-16 of the largest
+  phase of a pair. New options `block_rows` and `block_pixels`.
+- `Ray.dx` and `Ray.dy` (and the same fields of `GaussianBeam` and `SeriesRay`) are transverse
+  momenta: the direction cosines times the refractive index. They were documented as slopes.
+  The small-angle model computes the same numbers with either meaning, so no result of
+  `FreeSpaceParaxial` changes. Beyond small angles, a thin element changes the momentum by the
+  gradient of its optical path exactly, and every step keeps the pathlength consistent with
+  the positions. The names stay for now.
+
+- `KrivanekLens` writes its aberration function in x and y (`W_krivanek_cartesian`). The polar
+  form switched to a quadratic expression on the axis, so derivatives above second order were
+  zero there. The field `axis_eps` is gone.
 - **Breaking:** `pathlength` is now the *excess* optical path, for rays and Gaussian beamlets alike:
   what is accumulated beyond straight-line axial travel from the launch plane. Free space adds
   `d * (dx**2 + dy**2) / 2` (`FreeSpaceParaxial` used to add `d`), a thin element adds its
@@ -154,6 +228,8 @@ All notable changes to this project are documented here. The format follows
 - The source distribution is 340 kB instead of 240 MB.
 
 ### Removed
+- `FreeSpaceDirCosine`. It moved a ray by dx / (1 + dx**2 + dy**2) per unit length, which is
+  not a straight line for any meaning of dx. Use `FreeSpaceExact`.
 - Private helpers `evaluate._build_spatial_bins`, `_SpatialBins`, `_spatial_kernel`,
   `_evaluate_spatial` and `_evaluate_gaussians_spatial`, replaced by the plan of
   `temgym_core.render.plan` (`describe_plan` is the supported diagnostic).

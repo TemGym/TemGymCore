@@ -116,8 +116,32 @@ def _promote_gaussian_field(name: str, value: Any, size: int) -> Any:
     raise ValueError(f"`{name}` has leading size {arr.shape[0]}, expected {size} or 1.")
 
 
+def _entries_2x2(matrix: jnp.ndarray):
+    """Return the four entries of a stack of 2 by 2 matrices, row by row."""
+    return matrix[..., 0, 0], matrix[..., 0, 1], matrix[..., 1, 0], matrix[..., 1, 1]
+
+
+def _from_entries_2x2(m00, m01, m10, m11) -> jnp.ndarray:
+    """Build a stack of 2 by 2 matrices from its four entries."""
+    return jnp.stack((jnp.stack((m00, m01), axis=-1), jnp.stack((m10, m11), axis=-1)), axis=-2)
+
+
 def _matmul(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
-    return jnp.einsum("...ij,...jk->...ik", left, right)
+    """Multiply stacks of 2 by 2 matrices entry by entry.
+
+    A GPU fuses plain arithmetic on the entries into one pass over the bundle. A batched
+    matrix product is a separate, much slower kernel.
+    """
+    a, b, c, d = _entries_2x2(left)
+    e, f, g, h = _entries_2x2(right)
+    return _from_entries_2x2(a * e + b * g, a * f + b * h, c * e + d * g, c * f + d * h)
+
+
+def _matvec(matrix: jnp.ndarray, vector: jnp.ndarray) -> jnp.ndarray:
+    """Apply stacks of 2 by 2 matrices to stacks of 2-vectors entry by entry."""
+    a, b, c, d = _entries_2x2(matrix)
+    x, y = vector[..., 0], vector[..., 1]
+    return jnp.stack((a * x + b * y, c * x + d * y), axis=-1)
 
 
 def _det_2x2(matrix: jnp.ndarray) -> jnp.ndarray:
@@ -141,7 +165,7 @@ def _solve_2x2(matrix: jnp.ndarray, rhs: jnp.ndarray) -> jnp.ndarray:
     inverse = _inverse_2x2(matrix)
     rhs = jnp.asarray(rhs)
     if rhs.ndim == matrix.ndim - 1:
-        return jnp.einsum("...ij,...j->...i", inverse, rhs)
+        return _matvec(inverse, rhs)
     return _matmul(inverse, rhs)
 
 
@@ -536,8 +560,9 @@ def _apply_action_delta_single(
     )
 
     r_xy_new = ray.r_xy + dx
-    S0_new = S0_prime + jnp.dot(S1_prime, dx) + 0.5 * jnp.dot(dx, Q_prime @ dx)
-    S1_new = S1_prime + Q_prime @ dx
+    q_dx = _matvec(Q_prime, dx)
+    S0_new = S0_prime + jnp.sum(S1_prime * dx) + 0.5 * jnp.sum(dx * q_dx)
+    S1_new = S1_prime + q_dx
     return (
         r_xy_new,
         jnp.real(S1_new),
@@ -574,9 +599,12 @@ class FreeSpacePropagator(BaseGaussianPropagator):
     def __call__(self, ray: GaussianBeam, distance: float) -> GaussianBeam:
         distance = jnp.asarray(distance, dtype=jnp.float64)
         q = jnp.asarray(ray.Q_inv)
-        identity = jnp.eye(2, dtype=q.dtype)
-        denominator = identity + distance[..., None, None] * q
-        det_a = jnp.linalg.det(denominator)
+        # Every line below is plain arithmetic on the four entries of Q, so a GPU fuses the
+        # whole step into one pass over the bundle.
+        q00, q01, q10, q11 = _entries_2x2(q)
+        d00, d01 = 1.0 + distance * q00, distance * q01
+        d10, d11 = distance * q10, 1.0 + distance * q11
+        det_a = d00 * d11 - d01 * d10
 
         # det(I + dQ)**(-1/2) needs a continuation-aware square root. For a
         # physical Gaussian Im(Q)>0, each modal factor stays in the upper
@@ -591,20 +619,15 @@ class FreeSpacePropagator(BaseGaussianPropagator):
             determinant_root,
         )
         amplitude_factor = 1.0 / determinant_root
-        # Solve once for both Q @ inv(D) and inv(D). Transport Im(Q) by
-        # congruence rather than extracting it from a complex quotient: near
-        # an astigmatic focus that quotient can lose the tiny positive decay
-        # eigenvalue and turn a decaying Gaussian into an overflowing one.
-        rhs = jnp.concatenate((jnp.swapaxes(q, -1, -2),
-                               jnp.broadcast_to(identity, q.shape)), axis=-1)
-        solved = jnp.linalg.solve(jnp.swapaxes(denominator, -1, -2), rhs)
-        Q_new = jnp.swapaxes(solved[..., :2], -1, -2)
-        inverse = jnp.swapaxes(solved[..., 2:], -1, -2)
-        imaginary = jnp.real(jnp.swapaxes(inverse.conj(), -1, -2)
-                             @ jnp.imag(q) @ inverse)
+        # Transport Im(Q) by congruence with inv(D) rather than extracting it from a
+        # complex quotient: near an astigmatic focus that quotient can lose the tiny
+        # positive decay eigenvalue and turn a decaying Gaussian into an overflowing one.
+        inverse = _from_entries_2x2(d11, -d01, -d10, d00) / det_a[..., None, None]
+        Q_new = _matmul(q, inverse)
+        imaginary = jnp.real(_matmul(_matmul(jnp.swapaxes(inverse.conj(), -1, -2),
+                                             jnp.imag(q).astype(q.dtype)), inverse))
         Q_new = jnp.real(Q_new) + 1j*imaginary
         Q_new = .5*(Q_new+jnp.swapaxes(Q_new, -1, -2))
-
         dx = jnp.asarray(ray.dx, dtype=jnp.float64)
         dy = jnp.asarray(ray.dy, dtype=jnp.float64)
         x_new = ray.x + distance * dx

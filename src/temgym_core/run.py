@@ -69,6 +69,10 @@ def _default_propagator_for_ray(ray: Ray):
         from .gaussian import FreeSpacePropagator
 
         return FreeSpacePropagator()
+    if getattr(ray, "ray_family", "ray") == "series":
+        from .series import SeriesFreeSpace
+
+        return SeriesFreeSpace()
     return FreeSpaceParaxial()
 
 
@@ -101,6 +105,11 @@ def run_iter(
     require_x64("run_iter/run_to_end")
     if propagator is None:
         propagator = _default_propagator_for_ray(ray)
+    elif getattr(ray, "ray_family", "ray") == "series":
+        from .series import SeriesFreeSpace
+
+        if not isinstance(propagator, SeriesFreeSpace):
+            propagator = SeriesFreeSpace(propagator)
 
     for component in components:
         if isinstance(component, (Source, Component)):

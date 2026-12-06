@@ -11,20 +11,13 @@ from temgym_core.aberrations import (
     KrivanekCoeffs, SeidelCoeffs, W_krivanek, W_krivanek_cartesian,
     grad_W_krivanek, grad_W_krivanek_cartesian,
 )
-from temgym_core import components
 from temgym_core.components import KrivanekLens, Lens, SeidelLens
 
-# The component was referenced in e415ce3 but never committed.
-KrivanekLensCartesian = getattr(components, "KrivanekLensCartesian", None)
-needs_cartesian_lens = pytest.mark.skipif(
-    KrivanekLensCartesian is None, reason="KrivanekLensCartesian is not implemented"
-)
 # SeidelLens raises NotImplementedError for singular rays; the ray support was never committed.
 seidel_ray_not_implemented = pytest.mark.xfail(
     raises=NotImplementedError, strict=True, reason="SeidelLens does not support singular rays"
 )
 from temgym_core.ray import Ray
-from temgym_core.source import gaussian_waist
 
 
 def all_krivanek_terms():
@@ -47,42 +40,35 @@ def test_cartesian_wave_and_gradient_match_polar_off_axis():
                                grad_W_krivanek(x, y, coeffs), rtol=1e-12, atol=1e-16)
 
 
-@needs_cartesian_lens
 @pytest.mark.parametrize("focal", [.02, -.02])
-def test_cartesian_component_matches_legacy_off_axis(focal):
-    parameters = dict(z=0., focal_length=focal, x0=2e-5, y0=-1e-5,
-                      coeffs=all_krivanek_terms())
-    old, new = KrivanekLens(**parameters), KrivanekLensCartesian(**parameters)
-    ray = Ray.origin().derive(x=3e-4, y=-2e-4, dx=.03, dy=.02, pathlength=.4)
-    a, b = old(ray), new(ray)
-    for name in ("r_xy", "d_xy", "pathlength"):
-        np.testing.assert_allclose(getattr(a, name), getattr(b, name), rtol=1e-12, atol=1e-16)
-    np.testing.assert_allclose(old.phase_shift(ray.r_xy), new.phase_shift(ray.r_xy),
-                               rtol=1e-12, atol=1e-16)
+def test_lens_path_matches_the_polar_aberration_function_off_axis(focal):
+    coeffs = all_krivanek_terms()
+    lens = KrivanekLens(z=0., focal_length=focal, x0=2e-5, y0=-1e-5, coeffs=coeffs)
+    xy = jnp.array([3e-4, -2e-4])
+    x, y = xy[0] - lens.x0, xy[1] - lens.y0
+    polar = -(x*x + y*y)/(2*focal) - W_krivanek(jnp.hypot(x, y)/focal, jnp.arctan2(y, x), coeffs)
+    np.testing.assert_allclose(lens.phase_shift(xy), polar, rtol=1e-12, atol=1e-18)
 
 
-@needs_cartesian_lens
-def test_cartesian_on_axis_ray_jet_retains_fifth_order_aberration():
+def test_on_axis_ray_jet_retains_fifth_order_aberration():
+    # The lens takes its aberration angle from the position on the lens, alpha = x / f.
+    # The slope after the lens is then -x/f - cs x^3/f^4 - c5 x^5/f^6 for a ray along the axis.
     focal, cs, c5 = .02, .03, .7
-    lens = KrivanekLensCartesian(z=0., focal_length=focal,
-                                coeffs=KrivanekCoeffs(C30=cs, C50=c5))
-    def trace(slope):
-        return lens(Ray.origin().derive(dx=slope)).dx
+    lens = KrivanekLens(z=0., focal_length=focal,
+                        coeffs=KrivanekCoeffs(C30=cs, C50=c5))
+    def trace(position_over_focal):
+        return lens(Ray.origin().derive(x=position_over_focal * focal)).dx
     value, series = jet(trace, (jnp.array(0.),),
                         ((jnp.array(1.),) + (jnp.array(0.),)*4,))
     assert float(value) == 0.
-    np.testing.assert_allclose(series, [1., 0., -6*cs/focal, 0., -120*c5/focal],
+    np.testing.assert_allclose(series, [-1., 0., -6*cs/focal, 0., -120*c5/focal],
                                rtol=1e-12, atol=1e-12)
 
 
-@needs_cartesian_lens
-def test_cartesian_gaussian_axis_and_high_order_action():
-    parameters = dict(z=0., focal_length=.02,
-                      coeffs=KrivanekCoeffs(C12=2e-6, phi12=.3, C30=.004))
-    old, new = KrivanekLens(**parameters), KrivanekLensCartesian(**parameters)
-    beam = gaussian_waist(z=0., voltage=200e3, rms_size=1e-6)
-    np.testing.assert_allclose(new(beam).Q_inv, old(beam).Q_inv, rtol=1e-12)
-    _, series = jet(lambda x: new.phase_shift(jnp.array([x, 0.])),
+def test_high_order_action_on_the_axis():
+    lens = KrivanekLens(z=0., focal_length=.02,
+                        coeffs=KrivanekCoeffs(C12=2e-6, phi12=.3, C30=.004))
+    _, series = jet(lambda x: lens.phase_shift(jnp.array([x, 0.])),
                     (jnp.array(0.),), ((jnp.array(1.),)+(jnp.array(0.),)*3,))
     np.testing.assert_allclose(series[3], -6*.004/.02**4, rtol=1e-12)
 
