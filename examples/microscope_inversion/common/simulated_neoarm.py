@@ -51,7 +51,7 @@ from temgym_core.components import (
     SigmoidAperture,
 )
 from temgym_core.components.specimens import AU_RINGS, AU_WEIGHTS
-from temgym_core.constants import magnetic_strength_ratio
+from temgym_core.constants import compute_Rc_from_voltage, magnetic_strength_ratio
 from temgym_core.pyjem_simulator import CameraModel, LensHysteresis, SimulatedMicroscope, install
 from temgym_core.ray import Ray
 from temgym_core.run import position_and_angle_response, run_to_end
@@ -210,6 +210,12 @@ def whole_column(console, voltage_v, aligning_kick=None, balance=BALANCE_AS_BUIL
     objective = TRUTH["objective"]
     objective_f = objective["f"] / excitation**2 * momentum_squared
     objective_z = objective["z"]
+    # The objective turns the image in proportion to OLf, with the coil strength of the truth.
+    objective_turn_rad = (
+        compute_Rc_from_voltage(voltage_v)
+        * objective["turn_ampere_turns_per_dac_of_olf"]
+        * float(console["OLf"])
+    )
     spot_kick = HIDDEN["kick_per_dac"]["SpotA"] @ (
         np.asarray(console["SpotA"], float) - np.asarray(ALIGNED_DEFLECTORS["SpotA"], float)
     )
@@ -307,6 +313,7 @@ def whole_column(console, voltage_v, aligning_kick=None, balance=BALANCE_AS_BUIL
         condenser["CM"],
         Lens(z=-objective_z, focal_length=objective_f),
         Lens(z=objective_z, focal_length=objective_f * objective["post_factor"]),
+        Rotator(z=objective_z, angle=float(np.degrees(objective_turn_rad))),
         QuadraticPhaseShift(z=objective_z + 0.001, quadratic_phase_shift=stigmators["OLs"]),
         *projector,
         # The SightX off the axis and turned. The sort below keeps these two before the plane.
@@ -429,14 +436,13 @@ def specimen_to_camera(position_and_slope):
     return jnp.stack([out.x, out.y])
 
 
-# The operator's focus. The hidden objective is stronger than the drawing's. So the plane that the
-# projector images onto the SightX lies below z = 0, by more than OLf can move it. An operator
-# brings the specimen there with stage Z.
+# The operator's focus. The plane that the projector images onto the SightX lies about 5 um above
+# z = 0. An operator brings the specimen there with stage Z.
 _to_camera = jax.jacfwd(specimen_to_camera)(jnp.zeros(4))
 _A, _B = _to_camera[:, :2], _to_camera[:, 2:]
 # A ray through that plane at height 0 crosses z = 0 at x = -h dx and lands on the SightX at
 # A x + B dx. This point does not depend on dx when B = h A. So h is the least-squares solution of
-# B = h A. It is the same, within 0.1 um, at every row from MAG 30k up.
+# B = h A. It is the same, within 0.2 um, at every row from MAG 30k up.
 SPECIMEN_Z = float(jnp.sum(_A * _B) / jnp.sum(_A * _A))
 
 
@@ -516,9 +522,9 @@ GOLD_FILM = PolycrystallineFilm(
 # The operator's parallel beam at DIFF 80 cm. CL3 goes this far below its table value. The
 # simulated table has IL1 at the diffraction focus, so the rings are sharp and the DIFF FOCUS knob
 # is right at 0 steps. The real table's IL1 lies DIFF_TABLE_IL1_MISSES_DAC below the truth's back
-# focal plane, found by scans in steps of 100 units. The simulated table adds it.
-PARALLEL_CL3_DAC = -1600
-DIFF_TABLE_IL1_MISSES_DAC = 800
+# focal plane, found by scans in steps of 50 units. The simulated table adds it.
+PARALLEL_CL3_DAC = -2100
+DIFF_TABLE_IL1_MISSES_DAC = 2350
 DIFF_FOCUS_IL1_DAC = 0
 
 
