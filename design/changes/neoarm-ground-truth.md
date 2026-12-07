@@ -445,3 +445,45 @@ After the review (2026-11-30, late):
   E2 prints the largest size miss for E33. The illumination's size and angle use x and y together.
 - The calibration console's view takes its tilt from TemGym's ray at the specimen, in both
   directions, and the spot's move on the SightX from the ray there.
+
+## Equal coils: the image's turn follows the console's sums (2026-12-07)
+
+The principal showed the console's curves of the projector lenses and said: "can our foundational
+neoarm follow this trend please? these graphs". From X8000 to X600k the table keeps
+IL1 + IL2 + IL3 close to PL1 + OLf. A lens turns the image by its ampere-turns, whatever its shape.
+So with equal coils and opposite signs, equal sums mean that the image does not turn.
+
+- Notebook 1 holds the coils of IL1, IL2, IL3 and PL1 at their measured strengths (0.081
+  ampere-turns per DAC unit; IL negative, PL1 positive). The truth before had its own coils, and
+  the image turned by -84 to -33 degrees over the rows.
+- The fit of the truth to the labels now changes each lens's gap, bore and position (allowed:
+  a factor 2, 10 mm) and the objective's post-field (5 %). Result: gaps 1.01, 0.58, 1.78, 1.06 and
+  bores 1.04, 1.34, 0.44, 0.57 times the measured ones; moves +10.8, -6.0, -7.3, +5.6 mm; the
+  labels within 1.3 % rms, 2.9 % at most (before 2.3 % and 7.4 %).
+- The objective turns the image as OLf with PL1's coil strength (69.5 degrees at the standard
+  focus), as a `Rotator` at the post-field. This is an assumption. OLc is left out.
+- The image's turn is within -0.8 to +1.4 degrees from X8000 to X600k without X25k, where PL1 is
+  at 65535. Below X8000 and above X600k the sums differ in the table, and the image turns by up to
+  -48 degrees.
+- The lens centres are now up to 5 um off the axis (before 25 um). With 25 um the beam left the
+  SightX from X150k up.
+- Retuned for the new projector: CL3's factor 1.0006 (was 0.98731), the parallel beam at CL3 2100
+  below its table value (was 1600), the diffraction focus at IL1 2350 above (was 800), SpotA 4 mm
+  lower.
+- New recording `lens_changes_simulated_equal_coils_2026-12-07.csv`, 1625 frames. Notebook 2 on
+  it: misfit 19 (was 1963), E1 0.05 / 0.02 px, E2 0.1 %, E3 0.1 px, E14 0.2 px, E9 and E25 pass.
+  Only one start of the objective's gap and CM reaches the best misfit (was 14 of 18), so the
+  check of the starts shows nothing. The fitted coil strengths are the truth's within 0.5 %.
+- The illumination's rms sizes away from the focus are within 3 % of the truth's beam. Its rms
+  angles are not (4.4 and 5.1 mrad against 9.4 and 15.9), and were not on the truth before.
+- `align_all.py`: the first pass runs through. The HT wobbler leaves 8.0 px (was 4.6). The second
+  pass stops at "the SightX shows no beam edge", as on the truth before.
+- The camera lengths at the diffraction focus are 1.06 to 1.08 times the labels (before 0.70 to
+  0.86). The gold 111 ring at 80 cm is 37.0 px (was 26.4). The table's IL1 is farther from the
+  diffraction focus than before, about 2200 units.
+- `calibrate_cla2_tilt.ipynb`, a copy rerun: 1.142 and 1.073 urad per unit against the truth's
+  1.142 and 1.072 (E31).
+- Not rerun: `alignment.ipynb`, the practice and balance notebooks.
+  Their stored outputs are from the truth before. `tests/data/virtual_neoarm/virtual_neoarm.json`
+  is a separate column and does not follow the sums.
+

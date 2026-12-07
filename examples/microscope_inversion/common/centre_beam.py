@@ -85,7 +85,7 @@ REHEARSAL_MODE, REHEARSAL_SELECTOR = MAG, 15
 # because the values in neoarm_response.json hold only for these balances.
 REHEARSAL_RECORDING = (
     FITTING_FOLDER
-    / "recordings/lens_changes_simulated_aperture_2026-11-30.csv"
+    / "recordings/lens_changes_simulated_equal_coils_2026-12-07.csv"
 )
 # The simulated NEOARM has no time to settle, so a rehearsal does not wait.
 if SIMULATED:

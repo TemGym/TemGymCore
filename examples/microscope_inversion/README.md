@@ -147,7 +147,7 @@ with no model. Then the recording and the fit give a predictor of the microscope
    for now (E15 is set aside). It saves every frame and a table in
    `output/record_lens_changes/<time>/`. The
    recording that notebook 2 uses is
-   `recordings/lens_changes_simulated_aperture_2026-11-30.csv`. The simulated NEOARM was set
+   `recordings/lens_changes_simulated_equal_coils_2026-12-07.csv`. The simulated NEOARM was set
    straight to its aligned state for it. The gun, the aperture's centre, both stigmators and both
    balances had their right values. The alignment scripts were made for a far smaller beam
    and do not yet run on this one.
@@ -280,8 +280,8 @@ coil current, so turning one moves the beam with the wobbler off too (the princi
 It starts from a recent alignment that is nearly right, with every lens from below. Since the
 alignment, its gun has drifted, and its condenser and objective lenses are astigmatic.
 
-- `alignment.ipynb` (on the truth with hole 1 limiting the beam), before, after the first pass and
-  after the second:
+- `alignment.ipynb` (on the truth before 2026-12-07, with hole 1 limiting the beam; not rerun on
+  the truth with equal coils), before, after the first pass and after the second:
   - the gun: the anode wobbler oscillates the beam 175.8 px at X25k, then 0.7 px and 0.6 px. Spot
     size 5 to 1 moves it 0.5 px and 0.3 px at X50k. Before, spot size 1 is off the SightX.
   - the aperture: the beam moves 135.0 px through the crossover, then 0.3 px and 0.7 px.
@@ -290,38 +290,44 @@ alignment, its gun has drifted, and its condenser and objective lenses are astig
   - the tilt wobbler oscillates the beam 25.3 px, then 0.0 px. The shift wobbler oscillates the spot
     3.8 px, then 1.2 px.
   - the HT wobbler oscillates the image 1.5 px, then 0.8 px and 0.9 px.
-- `tem_alignment/notebooks/checks/balance_versions.ipynb` (2026-11-30): on five of six versions of how a balance acts, both
+- `tem_alignment/notebooks/checks/balance_versions.ipynb` (2026-11-30, the truth before): on five of six versions of how a balance acts, both
   balance scripts end under 10 px. On the version with turned coils the tilt balance stops with an
   error: the wobble at X200k takes the beam off the SightX before TiltBal changes.
-- `fitting/balance_law.ipynb` (2026-11-30): the four numbers tell all six versions apart, and the
+- `fitting/balance_law.ipynb` (2026-11-30, the truth before): the four numbers tell all six versions apart, and the
   recording of the version as built is closest to the version as built.
-- `centre_beam.py` (2026-11-30): the rehearsal uses X60k, a row that the recording did not use.
-  There the model's step brings the beam from (135.6, 194.9) px to 5.1 px from the middle (E4).
-- Notebook 2 (2026-11-30, the recording `lens_changes_simulated_aperture_2026-11-30.csv`, Glaser
-  lenses and a condenser aperture, without the focus series, the corrector held off). The best of
-  36 starts reaches a misfit of 1963, with the mirror -1, after six new runs of its starts. 14 of
-  the 18 starts with that mirror reach it, and their predictions agree within 0.8 px. The aperture
-  ends at 50.9 um.
-  - E1 and E2: the kept-back MAG rows are within 0.35 px rms and the DIFF rows within 0.49 px.
-    The beam sizes are within 0.2 % at the median and 0.5 % at most (E33).
-  - E3: the settings with several lenses moved at once are within 1.5 px.
-  - E14: spot 0 is within 1.9 px.
+- `centre_beam.py` (2026-12-07): the rehearsal uses X60k, a row that the recording did not use.
+  There the model's step brings the beam from (-173.6, -113.4) px to 5.3 px from the middle (E4).
+- Notebook 2 (2026-12-07, the recording `lens_changes_simulated_equal_coils_2026-12-07.csv`,
+  Glaser lenses and a condenser aperture, without the focus series, the corrector held off). The
+  truth's projector coils now have the measured strengths, which are the model's start. The best
+  of 36 starts reaches a misfit of 19, with the mirror -1. Only one start of the gap and CM
+  reaches it (14 of 18 on the recording before); the others stop at misfits of 388 and more. So
+  the check that the answer does not depend on the start shows nothing on this recording. The aperture ends at 50.6 um.
+  - E1 and E2: the kept-back MAG rows are within 0.05 px rms and the DIFF rows within 0.02 px.
+    The beam sizes are within 0.1 % at the median and 0.2 % at most (E33).
+  - E3: the settings with several lenses moved at once are within 0.1 px.
+  - E14: spot 0 is within 0.2 px.
   - E9 passes. Each held number goes wrong by its plausible error, and the fit follows. The
-    kept-back predictions then move by at most 0.56 px, most at spot 0 (the aperture's centre).
-    A refit with nothing changed moves them by 0.36 px, the refits' own noise.
+    kept-back predictions then move by at most 0.26 px, most at spot 0 (the aperture's centre).
   - E25 passes: no held number moves a prediction outside the recorded range by over 1 px.
   - The check of the held numbers finds the seven expected freedoms, two of them among the
     fitted numbers. No prediction changes with them.
-  - Some fitted numbers are not the microscope's. The objective's gap ends at 0.040 mm, IL3's
-    ampere-turns at twice the start, and the pivot plane of CLA1 about 330 mm above the specimen.
-    Only the predictions are tested.
-  - The rulers give 6.324 nm per px at MAG X40k and 0.4037 mrad per px at DIFF row 10.
+  - The projector lenses' ampere-turns end within 0.5 % of the truth's, and their positions
+    within 3 mm. Other fitted numbers are not the microscope's. The objective's gap ends at
+    0.019 mm, and the pivot plane of CLA1 about 520 mm above the specimen. Only the predictions
+    are tested.
+  - The rulers give 6.253 nm per px at MAG X40k and 0.2881 mrad per px at DIFF row 10. With CL3
+    3000 and 6000 units above the focus, the predicted rms sizes (736 and 1535 nm) are within
+    3 % of the simulated NEOARM's own beam (755 and 1575 nm). The predicted rms angles (4.4 and
+    5.1 mrad) are not: the beam has 9.4 and 15.9 mrad. On the truth before they were also off
+    (20.9 and 40.0 mrad against 8.4 and 14.7). The angles of E23 are not verified.
   - The whole notebook takes about 10 minutes on a GPU.
-- `record_rulers.py`: the grating's period is 73.2 px, what a nominal X40k gives, and the gold 111
-  ring 26.4 px. The script finds CL3 at the smallest diffraction spot.
-- `calibrate_cla2_tilt.ipynb` (2026-11-30): 1.148 urad per unit of CLA2 x against the truth's
-  1.142, and 1.079 against 1.072 for y (E31). The parallel disc at the specimen is 0.83 to 0.98 of
-  the real one at every spot (E32).
+- `record_rulers.py` (2026-12-07): the grating's period is 74.1 px; a nominal X40k gives 73.2 px.
+  The gold 111 ring is 37.0 px at the console's IL1, where the smallest diffraction spot is 80 px
+  wide. The truth's camera length at 80 cm is 0.865 m (0.601 m on the truth before, with a ring
+  of 26.4 px).
+- `calibrate_cla2_tilt.ipynb` (2026-12-07): 1.142 urad per unit of CLA2 x against the truth's
+  1.142, and 1.073 against 1.072 for y (E31). The 111 ring at the diffraction focus is 36.1 px.
 
 ## What this version does not do
 

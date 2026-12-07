@@ -1,6 +1,6 @@
 {
- "description": "The JEOL NEOARM of the first TemGym model, at the console's MAG X40k row and spot 2, with every lens as one thin lens. A thin lens stands at the centre of the pole-piece lens and has its focal length at 200 kV. The corrector is off (free space). The deflectors and the corrector are listed for the drawing of the column; the deflectors are at rest. image_rotation_deg is the angle by which the pole-piece lens turns the image. The objective of the model is two thin lenses and turns nothing. Lens offsets and stigmators are left out.",
- "source": "Branch microscope_inversion, commit 5831a9e: examples/microscope_inversion/common/simulated_neoarm.py (whole_column with ALIGNED_STATE) and fitting/neoarm_truth.json. Positions come from the JEOL column drawing (fitting/neoarm_column_diagram.json), good to about 5 mm. The model fits a simulated recording, not yet the real microscope.",
+ "description": "The JEOL NEOARM of the first TemGym model, at the console's MAG X40k row and spot 2, with every lens as one thin lens. A thin lens stands at the centre of the pole-piece lens and has its focal length at 200 kV. The corrector is off (free space). The deflectors and the corrector are listed for the drawing of the column; the deflectors are at rest. image_rotation_deg is the angle by which the lens turns the image. The projector lenses have equal coils, with IL1, IL2 and IL3 opposite to PL1, so their turns follow the console's DAC values. The objective of the model is two thin lenses. The turn of 'objective post' follows OLf with the coil of PL1, an assumption. From X8000 to X600k the turns below the specimen add up to less than 2 degrees. Lens offsets and stigmators are left out.",
+ "source": "examples/microscope_inversion/common/simulated_neoarm.py (whole_column with ALIGNED_STATE) and fitting/neoarm_truth.json. Positions come from the JEOL column drawing (fitting/neoarm_column_diagram.json) and a fit to the console's labels, good to about 10 mm. The model fits the console's tables and a simulated recording, not yet the real microscope.",
  "units": "metres and volts; z is below the specimen (negative above)",
  "magnification_row": "X40k",
  "voltage_v": 200000.0,
@@ -27,8 +27,8 @@
   {
    "name": "CL3",
    "z_m": -0.42917,
-   "focal_length_m": 0.0447357,
-   "image_rotation_deg": 58.5874
+   "focal_length_m": 0.0437218,
+   "image_rotation_deg": 59.376
   },
   {
    "name": "CM",
@@ -45,32 +45,32 @@
   {
    "name": "objective post",
    "z_m": 0.002201,
-   "focal_length_m": 0.0021407,
-   "image_rotation_deg": 0.0
+   "focal_length_m": 0.0021801,
+   "image_rotation_deg": 69.4539
   },
   {
    "name": "IL1",
-   "z_m": 0.200566,
-   "focal_length_m": 0.0136683,
-   "image_rotation_deg": -25.3568
+   "z_m": 0.20707,
+   "focal_length_m": 0.0167648,
+   "image_rotation_deg": -74.2678
   },
   {
    "name": "IL2",
-   "z_m": 0.276799,
-   "focal_length_m": 0.0263641,
-   "image_rotation_deg": -56.7464
+   "z_m": 0.276563,
+   "focal_length_m": 0.0197951,
+   "image_rotation_deg": -43.818
   },
   {
    "name": "IL3",
-   "z_m": 0.35242,
-   "focal_length_m": 0.0342499,
-   "image_rotation_deg": -123.6174
+   "z_m": 0.337958,
+   "focal_length_m": 0.0347746,
+   "image_rotation_deg": -63.2072
   },
   {
    "name": "PL1",
-   "z_m": 0.394314,
-   "focal_length_m": 0.0021289,
-   "image_rotation_deg": 130.5196
+   "z_m": 0.403484,
+   "focal_length_m": 0.0024733,
+   "image_rotation_deg": 113.1949
   }
  ],
  "specimen_z_m": 0.0,
@@ -95,7 +95,7 @@
   },
   {
    "name": "PLA",
-   "z_m": 0.373367
+   "z_m": 0.370721
   }
  ],
  "corrector": {
@@ -104,442 +104,605 @@
  },
  "magnification_rows": [
   {
-   "name": "X30k",
-   "nominal": 30000,
-   "objective_post_focal_length_m": 0.00214067,
+   "name": "X8000",
+   "nominal": 8000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0143622,
-     "image_rotation_deg": -24.723
+     "focal_length_m": 0.0355673,
+     "image_rotation_deg": -48.3215
     },
     "IL2": {
-     "focal_length_m": 0.0308037,
-     "image_rotation_deg": -52.047
+     "focal_length_m": 0.0200339,
+     "image_rotation_deg": -43.5377
     },
     "IL3": {
-     "focal_length_m": 0.0319029,
-     "image_rotation_deg": -138.186
+     "focal_length_m": 0.0245684,
+     "image_rotation_deg": -79.1263
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0026917,
+     "image_rotation_deg": 102.6873
+    }
+   }
+  },
+  {
+   "name": "X10k",
+   "nominal": 10000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0323117,
+     "image_rotation_deg": -50.9149
+    },
+    "IL2": {
+     "focal_length_m": 0.0218804,
+     "image_rotation_deg": -41.5391
+    },
+    "IL3": {
+     "focal_length_m": 0.023799,
+     "image_rotation_deg": -80.9313
+    },
+    "PL1": {
+     "focal_length_m": 0.0026588,
+     "image_rotation_deg": 103.9802
+    }
+   }
+  },
+  {
+   "name": "X12k",
+   "nominal": 12000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0302783,
+     "image_rotation_deg": -52.7653
+    },
+    "IL2": {
+     "focal_length_m": 0.0232524,
+     "image_rotation_deg": -40.2208
+    },
+    "IL3": {
+     "focal_length_m": 0.0228711,
+     "image_rotation_deg": -83.3053
+    },
+    "PL1": {
+     "focal_length_m": 0.0026001,
+     "image_rotation_deg": 106.4864
+    }
+   }
+  },
+  {
+   "name": "X15k",
+   "nominal": 15000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0283797,
+     "image_rotation_deg": -54.6904
+    },
+    "IL2": {
+     "focal_length_m": 0.0245218,
+     "image_rotation_deg": -39.1069
+    },
+    "IL3": {
+     "focal_length_m": 0.021446,
+     "image_rotation_deg": -87.4736
+    },
+    "PL1": {
+     "focal_length_m": 0.0025091,
+     "image_rotation_deg": 111.0584
+    }
+   }
+  },
+  {
+   "name": "X20k",
+   "nominal": 20000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0252413,
+     "image_rotation_deg": -58.4
+    },
+    "IL2": {
+     "focal_length_m": 0.0267268,
+     "image_rotation_deg": -37.3745
+    },
+    "IL3": {
+     "focal_length_m": 0.0216522,
+     "image_rotation_deg": -86.8245
+    },
+    "PL1": {
+     "focal_length_m": 0.0024752,
+     "image_rotation_deg": 113.0729
+    }
+   }
+  },
+  {
+   "name": "X25k",
+   "nominal": 25000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0232216,
+     "image_rotation_deg": -61.2351
+    },
+    "IL2": {
+     "focal_length_m": 0.0279711,
+     "image_rotation_deg": -36.4932
+    },
+    "IL3": {
+     "focal_length_m": 0.0215273,
+     "image_rotation_deg": -87.2157
+    },
+    "PL1": {
+     "focal_length_m": 0.0024335,
+     "image_rotation_deg": 115.9098
+    }
+   }
+  },
+  {
+   "name": "X30k",
+   "nominal": 30000,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
+   "lenses": {
+    "IL1": {
+     "focal_length_m": 0.0174711,
+     "image_rotation_deg": -72.4121
+    },
+    "IL2": {
+     "focal_length_m": 0.0232871,
+     "image_rotation_deg": -40.1891
+    },
+    "IL3": {
+     "focal_length_m": 0.0290892,
+     "image_rotation_deg": -70.6564
+    },
+    "PL1": {
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X40k",
    "nominal": 40000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0136683,
-     "image_rotation_deg": -25.357
+     "focal_length_m": 0.0167648,
+     "image_rotation_deg": -74.2678
     },
     "IL2": {
-     "focal_length_m": 0.0263641,
-     "image_rotation_deg": -56.746
+     "focal_length_m": 0.0197951,
+     "image_rotation_deg": -43.818
     },
     "IL3": {
-     "focal_length_m": 0.0342499,
-     "image_rotation_deg": -123.617
+     "focal_length_m": 0.0347746,
+     "image_rotation_deg": -63.2072
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X50k",
    "nominal": 50000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0131526,
-     "image_rotation_deg": -25.86
+     "focal_length_m": 0.0162413,
+     "image_rotation_deg": -75.7432
     },
     "IL2": {
-     "focal_length_m": 0.0247696,
-     "image_rotation_deg": -58.778
+     "focal_length_m": 0.0185393,
+     "image_rotation_deg": -45.3865
     },
     "IL3": {
-     "focal_length_m": 0.0353889,
-     "image_rotation_deg": -119.051
+     "focal_length_m": 0.0370193,
+     "image_rotation_deg": -60.8723
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X60k",
    "nominal": 60000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0129077,
-     "image_rotation_deg": -26.111
+     "focal_length_m": 0.0159931,
+     "image_rotation_deg": -76.4755
     },
     "IL2": {
-     "focal_length_m": 0.0224949,
-     "image_rotation_deg": -62.101
+     "focal_length_m": 0.0167454,
+     "image_rotation_deg": -47.9527
     },
     "IL3": {
-     "focal_length_m": 0.0371213,
-     "image_rotation_deg": -113.382
+     "focal_length_m": 0.040204,
+     "image_rotation_deg": -57.9737
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X80k",
    "nominal": 80000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0127809,
-     "image_rotation_deg": -26.243
+     "focal_length_m": 0.0158647,
+     "image_rotation_deg": -76.863
     },
     "IL2": {
-     "focal_length_m": 0.0200909,
-     "image_rotation_deg": -66.324
+     "focal_length_m": 0.0148457,
+     "image_rotation_deg": -51.2132
     },
     "IL3": {
-     "focal_length_m": 0.0396996,
-     "image_rotation_deg": -106.68
+     "focal_length_m": 0.0446601,
+     "image_rotation_deg": -54.5469
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X100k",
    "nominal": 100000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0129171,
-     "image_rotation_deg": -26.101
+     "focal_length_m": 0.0160026,
+     "image_rotation_deg": -76.4471
     },
     "IL2": {
-     "focal_length_m": 0.018531,
-     "image_rotation_deg": -69.588
+     "focal_length_m": 0.0136096,
+     "image_rotation_deg": -53.7335
     },
     "IL3": {
-     "focal_length_m": 0.0421547,
-     "image_rotation_deg": -101.516
+     "focal_length_m": 0.048725,
+     "image_rotation_deg": -51.9062
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X120k",
    "nominal": 120000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0129429,
-     "image_rotation_deg": -26.074
+     "focal_length_m": 0.0160288,
+     "image_rotation_deg": -76.3688
     },
     "IL2": {
-     "focal_length_m": 0.017049,
-     "image_rotation_deg": -73.198
+     "focal_length_m": 0.012432,
+     "image_rotation_deg": -56.5217
     },
     "IL3": {
-     "focal_length_m": 0.04495,
-     "image_rotation_deg": -96.598
+     "focal_length_m": 0.0532264,
+     "image_rotation_deg": -49.3917
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X150k",
    "nominal": 150000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0130109,
-     "image_rotation_deg": -26.004
+     "focal_length_m": 0.0160976,
+     "image_rotation_deg": -76.1644
     },
     "IL2": {
-     "focal_length_m": 0.0156386,
-     "image_rotation_deg": -77.241
+     "focal_length_m": 0.0113067,
+     "image_rotation_deg": -59.643
     },
     "IL3": {
-     "focal_length_m": 0.0490023,
-     "image_rotation_deg": -90.724
+     "focal_length_m": 0.0596039,
+     "image_rotation_deg": -46.3882
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X200k",
    "nominal": 200000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0131039,
-     "image_rotation_deg": -25.91
+     "focal_length_m": 0.0161919,
+     "image_rotation_deg": -75.8871
     },
     "IL2": {
-     "focal_length_m": 0.0139612,
-     "image_rotation_deg": -83.111
+     "focal_length_m": 0.0099597,
+     "image_rotation_deg": -64.176
     },
     "IL3": {
-     "focal_length_m": 0.0567196,
-     "image_rotation_deg": -82.168
+     "focal_length_m": 0.0714763,
+     "image_rotation_deg": -42.0136
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X250k",
    "nominal": 250000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0131213,
-     "image_rotation_deg": -25.892
+     "focal_length_m": 0.0162096,
+     "image_rotation_deg": -75.8356
     },
     "IL2": {
-     "focal_length_m": 0.0129685,
-     "image_rotation_deg": -87.343
+     "focal_length_m": 0.0091556,
+     "image_rotation_deg": -67.4436
     },
     "IL3": {
-     "focal_length_m": 0.0643348,
-     "image_rotation_deg": -75.828
+     "focal_length_m": 0.0830034,
+     "image_rotation_deg": -38.7718
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X300k",
    "nominal": 300000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.013218,
-     "image_rotation_deg": -25.795
+     "focal_length_m": 0.0163076,
+     "image_rotation_deg": -75.5512
     },
     "IL2": {
-     "focal_length_m": 0.0119045,
-     "image_rotation_deg": -92.773
+     "focal_length_m": 0.0082847,
+     "image_rotation_deg": -71.6364
     },
     "IL3": {
-     "focal_length_m": 0.0782222,
-     "image_rotation_deg": -67.359
+     "focal_length_m": 0.1037906,
+     "image_rotation_deg": -34.4417
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X400k",
    "nominal": 400000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0132986,
-     "image_rotation_deg": -25.715
+     "focal_length_m": 0.0163894,
+     "image_rotation_deg": -75.3166
     },
     "IL2": {
-     "focal_length_m": 0.0106288,
-     "image_rotation_deg": -101.113
+     "focal_length_m": 0.007219,
+     "image_rotation_deg": -78.0764
     },
     "IL3": {
-     "focal_length_m": 0.1105049,
-     "image_rotation_deg": -55.277
+     "focal_length_m": 0.1516395,
+     "image_rotation_deg": -28.264
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X500k",
    "nominal": 500000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0133621,
-     "image_rotation_deg": -25.652
+     "focal_length_m": 0.0164538,
+     "image_rotation_deg": -75.1335
     },
     "IL2": {
-     "focal_length_m": 0.0098019,
-     "image_rotation_deg": -108.252
+     "focal_length_m": 0.0065044,
+     "image_rotation_deg": -83.5894
     },
     "IL3": {
-     "focal_length_m": 0.1619497,
-     "image_rotation_deg": -44.878
+     "focal_length_m": 0.227458,
+     "image_rotation_deg": -22.9469
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X600k",
    "nominal": 600000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0134098,
-     "image_rotation_deg": -25.606
+     "focal_length_m": 0.0165022,
+     "image_rotation_deg": -74.9966
     },
     "IL2": {
-     "focal_length_m": 0.0092434,
-     "image_rotation_deg": -114.394
+     "focal_length_m": 0.0060009,
+     "image_rotation_deg": -88.3321
     },
     "IL3": {
-     "focal_length_m": 0.2578026,
-     "image_rotation_deg": -35.116
+     "focal_length_m": 0.3683691,
+     "image_rotation_deg": -17.9553
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X800k",
    "nominal": 800000,
-   "objective_post_focal_length_m": 0.00214067,
+   "objective_post_focal_length_m": 0.0021801,
+   "objective_post_image_rotation_deg": 69.4539,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0135514,
-     "image_rotation_deg": -25.468
+     "focal_length_m": 0.016646,
+     "image_rotation_deg": -74.5949
     },
     "IL2": {
-     "focal_length_m": 0.0081665,
-     "image_rotation_deg": -133.987
+     "focal_length_m": 0.004876,
+     "image_rotation_deg": -103.461
     },
     "IL3": {
-     "focal_length_m": 19.3020052,
-     "image_rotation_deg": -3.979
+     "focal_length_m": 28.3204171,
+     "image_rotation_deg": -2.0344
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X1.0M",
    "nominal": 1000000,
-   "objective_post_focal_length_m": 0.00214298,
+   "objective_post_focal_length_m": 0.0021824,
+   "objective_post_image_rotation_deg": 67.0768,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0072131,
-     "image_rotation_deg": -35.267
+     "focal_length_m": 0.0104019,
+     "image_rotation_deg": -103.2945
     },
     "IL2": {
-     "focal_length_m": 0.0095764,
-     "image_rotation_deg": -110.567
+     "focal_length_m": 0.0063039,
+     "image_rotation_deg": -85.3765
     },
     "IL3": {
-     "focal_length_m": 0.2149773,
-     "image_rotation_deg": -38.618
+     "focal_length_m": 0.3054395,
+     "image_rotation_deg": -19.746
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X1.2M",
    "nominal": 1200000,
-   "objective_post_focal_length_m": 0.00214298,
+   "objective_post_focal_length_m": 0.0021824,
+   "objective_post_image_rotation_deg": 67.0768,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0072131,
-     "image_rotation_deg": -35.267
+     "focal_length_m": 0.0104019,
+     "image_rotation_deg": -103.2945
     },
     "IL2": {
-     "focal_length_m": 0.0088487,
-     "image_rotation_deg": -119.804
+     "focal_length_m": 0.0056259,
+     "image_rotation_deg": -92.5091
     },
     "IL3": {
-     "focal_length_m": 0.5469912,
-     "image_rotation_deg": -23.848
+     "focal_length_m": 0.7930054,
+     "image_rotation_deg": -12.1937
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X1.5M",
    "nominal": 1500000,
-   "objective_post_focal_length_m": 0.00214298,
+   "objective_post_focal_length_m": 0.0021824,
+   "objective_post_image_rotation_deg": 67.0768,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0072131,
-     "image_rotation_deg": -35.267
+     "focal_length_m": 0.0104019,
+     "image_rotation_deg": -103.2945
     },
     "IL2": {
-     "focal_length_m": 0.0080562,
-     "image_rotation_deg": -137.897
+     "focal_length_m": 0.0047166,
+     "image_rotation_deg": -106.48
     },
     "IL3": {
-     "focal_length_m": 1000000.0,
+     "focal_length_m": 1000000000.0,
      "image_rotation_deg": 0.0
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   },
   {
    "name": "X2.0M",
    "nominal": 2000000,
-   "objective_post_focal_length_m": 0.00214298,
+   "objective_post_focal_length_m": 0.0021824,
+   "objective_post_image_rotation_deg": 67.0768,
    "lenses": {
     "IL1": {
-     "focal_length_m": 0.0057382,
-     "image_rotation_deg": -39.772
+     "focal_length_m": 0.009111,
+     "image_rotation_deg": -116.489
     },
     "IL2": {
-     "focal_length_m": 0.0079349,
-     "image_rotation_deg": -144.909
+     "focal_length_m": 0.0044718,
+     "image_rotation_deg": -111.8943
     },
     "IL3": {
-     "focal_length_m": 1000000.0,
+     "focal_length_m": 1000000000.0,
      "image_rotation_deg": 0.0
     },
     "PL1": {
-     "focal_length_m": 0.0021289,
-     "image_rotation_deg": 130.52
+     "focal_length_m": 0.0024733,
+     "image_rotation_deg": 113.1949
     }
    }
   }
  ],
- "magnification_rows_note": "The projector lenses at the console's MAG rows X30k to X2.0M, as thin lenses. With the lower objective lens refocused, the thin-lens column magnifies 0.81 to 1.09 times the nominal value at these rows. The rows below X30k are left out: there it is off by up to 2.3 times. A focal length of 1e9 m is a lens that is off."
+ "magnification_rows_note": "The projector lenses and the objective's turn at the console's MAG rows X8000 to X2.0M, as thin lenses. With the lower objective lens refocused, the thin-lens column magnifies 0.90 to 1.02 times the nominal value at these rows. The rows below X8000 are left out: there it is off by 1.3 times or finds no focus. A focal length of 1e9 m is a lens that is off."
 }

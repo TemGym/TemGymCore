@@ -98,9 +98,11 @@ HIDDEN = dict(
     # strength of a magnetic lens goes as the square of its excitation, so the focal length goes as
     # its inverse square. 4e-7 per unit is about 1.7 nm of focus per unit.
     objective_excitation_per_dac=4e-7,
-    # SpotA and CLA1 sit about 3 mm lower and CLA2 2 mm higher. The SightX sits off the axis by
-    # (1.5, -1.0) mm, about (24, -16) px, and its turn is 20 mrad.
-    deflector_z_shift={"SpotA": 0.004 - 0.0000838, "CLA1": 0.004, "CLA2": -0.003},
+    # SpotA sits about 4 mm lower, CLA1 3 mm lower and CLA2 2 mm higher. At spot size 2, CL1 puts
+    # its crossover close to SpotA, so SpotA moves the converged beam least there. Lower than
+    # this place, SpotA moves it by 37 px for 8192 units at X25k, enough for spot_alignment.py.
+    # The SightX sits off the axis by (1.5, -1.0) mm, about (24, -16) px, and its turn is 20 mrad.
+    deflector_z_shift={"SpotA": 0.006, "CLA1": 0.004, "CLA2": -0.003},
     # CLA1 (beam shift) and CLA2 (beam tilt) are two commands to the same two pairs of coils. The
     # upper pair sits at notebook 1's CLA1 and the lower 0.7 mm below notebook 1's CLA2. The pairs
     # share each command's kick. Its balance sets the share of the upper pair, and with it the

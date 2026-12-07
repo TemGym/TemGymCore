@@ -38,6 +38,7 @@ from temgym_core.components import (
     PhaseBiprism,
     Plane,
     RotatingLens,
+    Rotator,
     SigmoidAperture,
 )
 from temgym_core.constants import energy2wavelength
@@ -138,9 +139,14 @@ no_specimen = InterpolatedSample2D.from_action_maps(
 EDGE_PER_RADIUS = 0.01
 HOLES_UM = tuple(round(d * 1e6) for d in model["condenser_aperture"]["hole_diameters_m"])
 # The model has no biprism. Its height and its wire are choices. A positive kick is towards the wire.
-BIPRISM_Z = 0.06
+# At this height the default kick lays the two sides over each other on nearly the whole hologram
+# camera, with fringes of about 3 pixels.
+BIPRISM_Z = 0.03
+# The objective turns the image by an angle that follows OLf. The wire is taken as turned with the
+# image, as an operator turns a biprism to the specimen. So the turn acts just below the wire.
+OBJECTIVE_TURN_Z = BIPRISM_Z + 1e-3
 WIRE_WIDTH, WIRE_EDGE = 1.0e-6, 0.2e-6
-DEFAULTS = dict(magnification="X40k", hole_um=100, kick=50e-6, c10=0.0, c12=0.0, phi12=0.0, c30=0.0,
+DEFAULTS = dict(magnification="X40k", hole_um=100, kick=35e-6, c10=0.0, c12=0.0, phi12=0.0, c30=0.0,
                 tilt_x=0.0, tilt_y=0.0, shift_x=0.0, shift_y=0.0)
 COIL_Z = {coil["name"]: coil["z_m"] for coil in model["deflectors"]}
 UPPER_COILS, LOWER_COILS = "CLA1, CLA2 upper coils", "CLA1, CLA2 lower coils"
@@ -184,6 +190,7 @@ def column_for(magnification, hole_um, kick, c10, c12, phi12, c30, tilt_x, tilt_
                                    coeffs=KrivanekCoeffs(C10=c10, C12=c12, phi12=phi12, C30=c30))),
         ("biprism", PhaseBiprism(z=BIPRISM_Z, strength=kick, width=WIRE_WIDTH,
                                  sharpness=4 / WIRE_EDGE, eps=0.02)),
+        ("objective turn", Rotator(z=OBJECTIVE_TURN_Z, angle=row["objective_post_image_rotation_deg"])),
     ]
     for name in ("CL1", "CL3", "CM"):
         lens = at_40k[name]
@@ -216,7 +223,7 @@ beam = point_source_wave(BEAMLETS, cone, waist, voltage, z0=source_z)
 
 VIEW_HALF_WIDTH = 150e-6
 # Parts that lie close together share one label, and the coils of CLA1 and CLA2 have none.
-LABELS = {"aperture": "", UPPER_COILS: "", LOWER_COILS: "", "specimen": ""}
+LABELS = {"aperture": "", UPPER_COILS: "", LOWER_COILS: "", "specimen": "", "objective turn": ""}
 
 
 def draw_column(figure, named, hole_um):
@@ -224,6 +231,7 @@ def draw_column(figure, named, hole_um):
     at_rest = {Deflector: lambda part: Deflector(z=part.z, def_x=0.0, def_y=0.0),
                PhaseBiprism: lambda part: PhaseBiprism(z=part.z, strength=0.0, width=WIRE_WIDTH),
                RotatingLens: lambda part: Lens(z=part.z, focal_length=part.focal_length),
+               Rotator: lambda part: Plane(z=part.z),
                KrivanekLens: lambda part: Lens(z=part.z, focal_length=part.focal_length),
                InterpolatedSample2D: lambda part: Plane(z=part.z)}
     drawn = [(name, at_rest.get(type(part), lambda part: part)(part)) for name, part in named]
@@ -471,20 +479,24 @@ def hologram_of(beam, column):
     return jnp.abs(evaluate_gaussians(at_camera, hologram_camera, method="sparse", config=RENDER)) ** 2
 
 
+def moved_by_kick():
+    """Return how far (m, along x and y) the default kick of the wire moves a point of the image on the camera."""
+    below_wire = tuple(part for part in column if part.z > BIPRISM_Z)
+    from_wire = column_matrix((*below_wire, Plane(z=camera_z)), source_z=BIPRISM_Z, voltage=voltage)
+    return DEFAULTS["kick"] * np.asarray(from_wire)[:2, 2]
+
+
 def specimen_seen_on_camera():
     """Return the phase (rad) and log amplitude of the specimen at each read pixel, by first-order optics.
 
     A pixel sees the specimen through the side of the wire that holds the particles.
     """
     below_specimen = tuple(part for part in column if part.z > 0 and not isinstance(part, PhaseBiprism))
-    below_wire = tuple(part for part in column if part.z > BIPRISM_Z)
     from_specimen = column_matrix((*below_specimen, Plane(z=camera_z)), source_z=0.0, voltage=voltage)
-    from_wire = column_matrix((*below_wire, Plane(z=camera_z)), source_z=BIPRISM_Z, voltage=voltage)
-    moved_by_kick = DEFAULTS["kick"] * np.asarray(from_wire)[:2, 2]
     read_pixel = HOLOGRAM_PIXEL * HOLOGRAM_PIXELS / READ_PIXELS
     pixel_x = (np.arange(READ_PIXELS) - (READ_PIXELS - 1) / 2) * read_pixel
     # The image's rows run from the highest y to the lowest.
-    on_camera_xy = np.stack(np.meshgrid(pixel_x, -pixel_x)) - moved_by_kick[:, None, None]
+    on_camera_xy = np.stack(np.meshgrid(pixel_x, -pixel_x)) - moved_by_kick()[:, None, None]
     seen = np.einsum("ij,jhw->ihw", np.linalg.inv(np.asarray(from_specimen)[:2, :2]), on_camera_xy)
     points = np.stack([seen[1], seen[0]], axis=-1)
     return tuple(RegularGridInterpolator((sample_axis, sample_axis), a_map, bounds_error=False,
@@ -499,7 +511,10 @@ def show_hologram():
     """
     without = tuple(no_specimen if name == "specimen" else part for name, part in named)
     hologram, empty_hologram = np.asarray(hologram_of(beam, column)), np.asarray(hologram_of(beam, without))
-    sideband = HoloParams.from_hologram(empty_hologram, out_shape=(READ_PIXELS, READ_PIXELS), sb="lower")
+    # The two sidebands hold the particles' wave and its complex conjugate. Which one holds the wave
+    # follows from the direction in which the kick moves the image.
+    side = "lower" if moved_by_kick()[1] > 0 else "upper"
+    sideband = HoloParams.from_hologram(empty_hologram, out_shape=(READ_PIXELS, READ_PIXELS), sb=side)
     empty_wave = reconstruct_hologram(empty_hologram, sideband)
     measured = reconstruct_hologram(hologram, sideband) / empty_wave
     true_phase, true_log_amplitude = specimen_seen_on_camera()

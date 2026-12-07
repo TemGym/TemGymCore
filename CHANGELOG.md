@@ -157,6 +157,15 @@ All notable changes to this project are documented here. The format follows
   wave give the same complex wave on one column, at an image plane and at a diffraction plane.
 
 ### Changed
+- The ground truth of the NEOARM example (`examples/microscope_inversion/fitting/neoarm_model.ipynb`
+  and `neoarm_truth.json`) keeps the measured coil strengths of the projector lenses: equal for
+  IL1, IL2, IL3 and PL1, with the intermediate lenses opposite to PL1. Its fit to the console's
+  labels adjusts each lens's gap, bore and position, and the objective's field after the
+  specimen. The objective turns the image in proportion to OLf, an assumption. The image's turn
+  now follows the console's sums of DAC values: within 1.4 degrees from MAG 8k to 600k, where
+  the console holds IL1 + IL2 + IL3 near PL1 + OLf. The labels fit to 1.3 % rms (2.3 % before).
+  `examples/gaussian_beams/neoarm_thin_lenses.json` holds the thin-lens numbers of this truth,
+  now for the rows X8000 to X2.0M.
 - In the simulated microscope, `EOS3.GetCurrentMagSelectorID` returns the selector index as an
   integer, as PyJEM does, not `[index, value]`. A detector's `BinningSize` and
   `OutputImageInformation.ImageSize` are `{Width, Height}` mappings, as in PyJEM, not integers.
