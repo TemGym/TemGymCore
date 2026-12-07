@@ -300,15 +300,20 @@ alignment, its gun has drifted, and its condenser and objective lenses are astig
 - Notebook 2 (2026-12-07, the recording `lens_changes_simulated_equal_coils_2026-12-07.csv`,
   Glaser lenses and a condenser aperture, without the focus series, the corrector held off). The
   truth's projector coils now have the measured strengths, which are the model's start. The best
-  of 36 starts reaches a misfit of 19, with the mirror -1. Only one start of the gap and CM
-  reaches it (14 of 18 on the recording before); the others stop at misfits of 388 and more. So
-  the check that the answer does not depend on the start shows nothing on this recording. The aperture ends at 50.6 um.
+  of 144 starts reaches a misfit of 19, with the mirror -1. The aperture's radius is known and
+  held at 50 um. The gap starts at nine values from half to twice notebook 1's, and CM at four
+  weak strengths. Five of the 36 starts with the best mirror and kick direction reach the best
+  misfit, and they end at the same numbers (gap 0.019 mm). Four more stop at a second answer
+  with a misfit of 30 and a gap of 0.033 mm, 1.2 px from the best fit on the kept-back frames.
+  On the recording before, the two answers have the same misfit and differ by 1.7 px: without
+  the focus series the recording allows two gaps.
   - E1 and E2: the kept-back MAG rows are within 0.05 px rms and the DIFF rows within 0.02 px.
     The beam sizes are within 0.1 % at the median and 0.2 % at most (E33).
   - E3: the settings with several lenses moved at once are within 0.1 px.
   - E14: spot 0 is within 0.2 px.
   - E9 passes. Each held number goes wrong by its plausible error, and the fit follows. The
-    kept-back predictions then move by at most 0.26 px, most at spot 0 (the aperture's centre).
+    kept-back predictions then move by at most 0.40 px, most at spot 0 (the objective's focal
+    length).
   - E25 passes: no held number moves a prediction outside the recorded range by over 1 px.
   - The check of the held numbers finds the seven expected freedoms, two of them among the
     fitted numbers. No prediction changes with them.

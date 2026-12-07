@@ -472,8 +472,24 @@ So with equal coils and opposite signs, equal sums mean that the image does not 
   lower.
 - New recording `lens_changes_simulated_equal_coils_2026-12-07.csv`, 1625 frames. Notebook 2 on
   it: misfit 19 (was 1963), E1 0.05 / 0.02 px, E2 0.1 %, E3 0.1 px, E14 0.2 px, E9 and E25 pass.
-  Only one start of the objective's gap and CM reaches the best misfit (was 14 of 18), so the
-  check of the starts shows nothing. The fitted coil strengths are the truth's within 0.5 %.
+  With the start grid of the recording before, only one start of the objective's gap and CM
+  reached the best misfit (was 14 of 18). The fitted coil strengths are the truth's within 0.5 %.
+- Why the starts failed. The objective magnifies by about its focal length over the gap (2.07 mm
+  over 0.028 mm). A gap start that is 20 % off contradicts the start projector, and the fit
+  cannot move the gap that far: it bends other numbers. The wrong answers have CM about eight
+  times too strong, CLA2's kick near zero and lens centres of 47 to 250 um. A free aperture
+  radius traded against CM (87 to 310 um in the wrong answers). Tried without effect: more
+  rounds, other first stages, a tight prior on CM, CM held, centres first, a signed beam size, a
+  CL3 series through the focus, the objective's focus series.
+- The remedy in notebook 2: the aperture's radius is held at 50 um (the principal: it is always
+  known), the gap starts at nine values in steps of about 20 %, and CM starts weak (0.1 to 0.4
+  of the drawing's). The step-limit check no longer counts the first stage's steps. The check
+  of the starts counts the starts within 10 % of the best misfit and shows those within twice.
+- Result: on the new recording 5 of 36 starts reach misfit 19 and end at the same numbers (gap
+  0.019 mm); 4 stop at a second answer (misfit 30, gap 0.033 mm, 1.2 px away on the kept-back
+  frames). On the recording before, 4 starts end at a gap of 0.041 mm (misfit 1963) and 4 at
+  about 0.018 mm (misfit 1964), 1.7 px apart: the check fails there at its 1 px. Without the
+  focus series the recording allows two gaps. Open.
 - The illumination's rms sizes away from the focus are within 3 % of the truth's beam. Its rms
   angles are not (4.4 and 5.1 mrad against 9.4 and 15.9), and were not on the truth before.
 - `align_all.py`: the first pass runs through. The HT wobbler leaves 8.0 px (was 4.6). The second
