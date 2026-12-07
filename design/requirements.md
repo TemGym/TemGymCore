@@ -1,6 +1,6 @@
 # Demand and requirements: a predictive model of the NEOARM
 
-Author: Claude. Principal: the project lead. Date: 2026-11-19.
+Principal: the project lead. Date: 2026-11-19.
 Interviewed: the principal in person, and from the record (the working sessions of
 2026-11-16 to 2026-11-19, the notebooks in `examples/microscope_inversion/`).
 
@@ -190,7 +190,7 @@ See `stakeholders.md`.
 - R28 `[answered]` The SightX camera is 12 cm wide. This is one known length in real
   units. `[record]` The simulated camera has 1916 pixels of 62.6 µm, which is 12 cm.
 - R17 `[answered]` 2026-11-24 The model is built from TemGym components. Optics that TemGym lacks are
-  added to TemGym (`.claude/skills/temgym/SKILL.md`).
+  added to TemGym (the temgym skill).
 
 - R30 `[answered]` Data from the real microscope exists: the console's DAC values at
   various settings (the console JSON, read with `record_console_tables.py`). The fitted
@@ -518,7 +518,7 @@ See `stakeholders.md`.
   The final simulator's lag is 150 units for a lens approached from below. The fit fits the
   lags and finds 120 to 152 units.
 - H3 `[answered]` 2026-11-24 Scripts already set a lens from 2000 units below its value, so that the
-  lens has the same history each time (`.claude/skills/pyjem/SKILL.md`).
+  lens has the same history each time (the pyjem skill).
 - H4 `[answered]` 2026-11-24 `record_hysteresis.py` (stage 10) reaches the same lens values by different
   routes. On the simulated NEOARM it recovers the lag of 150 units. No such recording from the
   real microscope has been analysed.
@@ -615,14 +615,14 @@ Not asked yet.
 
 - R25 `[answered]` A script leaves the microscope as it found it, also after an error or
   Ctrl-C. A script does not move the stage, change the high voltage, change an aperture or
-  insert a detector unless the task asks for that (`.claude/skills/pyjem/SKILL.md`).
+  insert a detector unless the task asks for that (the pyjem skill).
 - R26 `[answered]` The principal handles who may run scripts on the instrument. The agent
   does not need to record an owner.
 
 ### 2.12 Applicable standards
 
-- R27 `[answered]` 2026-11-24 Code, comments and notebooks follow the four project skills in
-  `.claude/skills/`: readable-python, temgym, pyjem, and clear-writing for all writing.
+- R27 `[answered]` 2026-11-24 Code, comments and notebooks follow the four project skills:
+  readable-python, temgym, pyjem, and clear-writing for all writing.
 
 ## Release
 

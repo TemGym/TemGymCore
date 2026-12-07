@@ -6,4 +6,4 @@ extend = "../../pyproject.toml"
 extend-select = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
-"scipy".msg = "Use TemGym and JAX (jax.grad, jax.jacfwd, solve_model). See .claude/skills/temgym/SKILL.md."
+"scipy".msg = "Use TemGym and JAX (jax.grad, jax.jacfwd, solve_model)."

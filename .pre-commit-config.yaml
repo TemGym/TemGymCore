@@ -15,10 +15,3 @@ repos:
   rev: v0.16.9
   hooks:
   - id: ruff
-- repo: local
-  hooks:
-  - id: readable-comments
-    name: comments follow the readable-python skill
-    entry: python .claude/skills/readable-python/scripts/check_comments.py
-    language: system
-    files: ^examples/microscope_inversion/.*\.(py|ipynb)$

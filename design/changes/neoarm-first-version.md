@@ -797,7 +797,7 @@ and `../examples.md`.
   - Removed, kept in git history: the old version's notebooks, its `at_the_microscope/` scripts
     and `results/`, `examples/virtual_neoarm/` with its design scripts and drawing fit, the
     hysteresis scripts, `cla1_kicks.py`, and six simulated recordings that no notebook reads.
-    The rule in CLAUDE.md that protected another agent's files went with them.
+    The rule that protected another agent's files went with them.
   - Moved: the console tables to `recordings/console_tables_2026-11-17.json` and the drawing's
     positions to `neoarm_column_diagram.json`, both in the folder. The virtual NEOARM's two
     files went to `tests/data/virtual_neoarm/`, because the simulator's tests read them.
