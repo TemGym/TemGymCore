@@ -100,6 +100,6 @@ print(f"jax.grad: {float(automatic):.4f}   finite difference: {float(finite):.4f
 ```
 
 ```{note}
-Gradients go through `evaluate_gaussians`, which is plain JAX: see *Gradients through the
-images* in the concepts page.
+Gradients go through `evaluate_gaussians`: see *Gradients through the renderer* in the
+concepts page.
 ```

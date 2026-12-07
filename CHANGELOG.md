@@ -98,9 +98,7 @@ All notable changes to this project are documented here. The format follows
 - `coordinates="metre"` (`RenderConfig`): renders with the metre-space parameters and pixel
   coordinates exactly as the historical dense kernel; differentiating with respect to the
   detector pose then raises a clear error.
-- Benchmarks `benchmarks/render.py` (synthetic cases and mixed radii),
-  `benchmarks/hologram_gpu.py` (the 160,801-beamlet hologram bundle of
-  `benchmarks/hologram_bundle.py`) and `benchmarks/compare.py` (fails on a 3x regression).
+- Benchmark `benchmarks/render.py` (synthetic cases and mixed radii).
 - `temgym_core.wave` (**experimental**): sampled wavefronts propagated through a column by linear
   canonical (Collins) transforms. `propagate(Wavefront, components, out_lattice)` splits a column at
   its thin non-linear elements (apertures, biprisms, phase plates, specimens become exact
@@ -116,8 +114,7 @@ All notable changes to this project are documented here. The format follows
   inequality) instead of returning aliased data; `check="off"` is the expert override.
   Tutorial: *Skipping planes*.
 - `temgym_core.enable_x64()`, `require_x64()` and `x64_enabled()`. Propagation
-  (`run_to_end`), rendering (`evaluate_gaussians`), `find_imaging_condition` and the
-  calibration workflows now raise a clear error when 64-bit arithmetic is off, instead of
+  (`run_to_end`), rendering (`evaluate_gaussians`) and the simulated microscope now raise a clear error when 64-bit arithmetic is off, instead of
   silently computing in single precision. Importing the package changes no JAX setting.
 - `temgym_core.__version__`, derived from git tags (hatch-vcs).
 - Frozen numerical baseline (`tests/test_reference_values.py`) covering physical constants, the
@@ -238,8 +235,6 @@ All notable changes to this project are documented here. The format follows
   `temgym_core.pyjem_simulator` take their place.
 - The plots of `temgym_core.plotting` that drew the removed microscope model. The legacy plot
   (`plot_model`, `plot_model_plotly`, `plot_abcd_profile`, `trace_ray_paths`) stays.
-- The benchmarks `benchmarks/hologram_gpu.py`, `benchmarks/compare.py`, `benchmarks/wave.py` and
-  `benchmarks/compare_wave.py`.
 - `FreeSpaceDirCosine`. It moved a ray by dx / (1 + dx**2 + dy**2) per unit length, which is
   not a straight line for any meaning of dx. Use `FreeSpaceExact`.
 - Private helpers `evaluate._build_spatial_bins`, `_SpatialBins`, `_spatial_kernel`,

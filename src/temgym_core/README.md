@@ -43,8 +43,8 @@ over beamlets by default; `method="gpu"`, a dense Pallas kernel (fast on a GPU, 
 elsewhere, no gradients); `method="loop"`, a plain reference loop. `evaluate.gaussian_image(beam,
 detector, ...)` integrates the coherent intensity over a `Detector`'s pixels, and
 `gaussian_intensity_image` is the fast incoherent alternative (independent round spots). Supply
-beams already propagated to the detector plane with `run_to_end`. Apart from the Pallas kernel, all
-of it is plain JAX: CPU or GPU, every derivative.
+beams already propagated to the detector plane with `run_to_end`. The `scan` method is plain
+JAX with every derivative; the GPU renderers have first-order gradients.
 
 `evaluate.ray_image(rays, components, detector, ...)` is the ray counterpart: rays (for example
 from `source.sample_rays(mean, covariance, ...)`) traced through the components, weighted by

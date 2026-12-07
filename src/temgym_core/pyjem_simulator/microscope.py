@@ -58,20 +58,16 @@ APERTURE_HOME = (2048, 2048)
 def _rays_at(rays, column, z):
     """Trace ``rays`` through the parts of ``column`` above ``z`` to the plane ``z``.
 
-    Return the rays there and each ray's weight: what the apertures above let through, as in
-    ``ray_image``. Rays carry no amplitude.
+    Return the rays there and each ray's weight: what the apertures above let through, the square
+    of the amplitude it carries, as in ``ray_image``.
     """
     import jax.numpy as jnp
 
-    from ..components import GaussianActionComponent
-    from ..components._base import _uses_default_log_transmission
-    from ..run import run_iter
+    from ..run import run_to_end
 
     above = [part for part in column if float(part.z) < z]
-    weights = jnp.ones_like(rays.x)
-    for component, at in run_iter(rays, [*above, Plane(z=z)]):
-        if isinstance(component, GaussianActionComponent) and not _uses_default_log_transmission(component):
-            weights *= jnp.exp(2 * component.log_transmission(at.r_xy))
+    at = run_to_end(rays, [*above, Plane(z=z)])
+    weights = jnp.broadcast_to(jnp.asarray(at.amplitude) ** 2, at.x.shape)
     return at, np.asarray(weights, float)
 
 

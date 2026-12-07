@@ -8,12 +8,14 @@ kernelspec:
 # temgym-core
 
 Differentiable electron optics in [JAX](https://docs.jax.dev): one description of a
-microscope column, two ways to compute with it.
+microscope column, four ways to compute with it.
 
 | Representation | Object | Use it for |
 |---|---|---|
 | **Rays** | `Ray` | geometry, ABCD transfer matrices, Taylor maps of nonlinear optics |
-| **Gaussian beamlets** | `GaussianBeam` | coherent images from summed beamlets, with gradients |
+| **Series rays** | `SeriesRay` | the transfer matrix and the aberrations of a column from one ray, and an image from them |
+| **Gaussian beamlets** | `GaussianBeam` | coherent images from $10^5$ to $10^6$ beamlets on the GPU, with gradients |
+| **Sampled wavefronts** | `Wavefront` (available, experimental) | Collins-integral propagation between planes, imported arrays, independent checks |
 
 Every representation runs through the same components, so a lens, an aperture or a
 biprism is defined once.

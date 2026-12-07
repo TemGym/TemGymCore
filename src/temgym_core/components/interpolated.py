@@ -360,7 +360,12 @@ class InterpolatedSample2D(GaussianActionComponent):
         return 0.5 * jnp.log(jnp.real(value)**2 + jnp.imag(value)**2 + 1e-30)
 
     def _call_ray(self, ray: Ray):
-        return ray
+        """Dim the ray by the transmission of the specimen. Its position and direction stay."""
+        transmission = jnp.exp(self.log_transmission(ray.r_xy))
+        return ray.derive(amplitude=ray.amplitude * transmission)
+
+    def _call_series(self, series):
+        return series
 
     @staticmethod
     def _floored_log_amplitude_jet(jet: ScalarActionJet2D, floor: float):
