@@ -109,7 +109,8 @@ print(width)  # about 3.9e-05 m: the 40 um square, imaged 1:1
   the transfer matrix, the aberrations and an image of a column from one ray.
 - [`examples/gaussian_beams/`](https://github.com/TemGym/TemGymCore/tree/main/examples/gaussian_beams):
   apertures, aberrations, a specimen and an off-axis hologram from Gaussian beamlets, each
-  checked against a wave calculation.
+  checked against a wave calculation. Two notebooks with sliders show the beam at any height in
+  a thin-lens model of the JEOL NEOARM.
 - [`examples/microscope_inversion/`](https://github.com/TemGym/TemGymCore/tree/main/examples/microscope_inversion):
   fit a model of the JEOL NEOARM's column to recordings of beam centres and sizes, with the scripts
   that align the microscope and record it through PyJEM, rehearsed on a simulated NEOARM.

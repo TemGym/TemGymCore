@@ -140,6 +140,14 @@ All notable changes to this project are documented here. The format follows
   probe (04), off-axis Seidel aberrations (05), an off-axis hologram through six elements (06)
   and a point source through a smooth aperture (07). `full_column_hologram.ipynb`: a hologram
   through the whole example column from ten million beamlets.
+- `examples/gaussian_beams/neoarm_column_slider.ipynb`: a slider through the NEOARM column. It
+  shows the amplitude of one coherent beam of Gaussian beamlets at any height from the gun to
+  the SightX, beside a view of the rays. The specimen is a field of round particles. The column
+  is `neoarm_thin_lenses.json` in the same folder, a thin-lens model of the NEOARM at MAG X40k.
+- `examples/gaussian_beams/neoarm_column_viewer.ipynb`: a three-cell console for the same column,
+  with its code in `neoarm_console.py`. Particles lie on one side of the beam. A button runs the
+  height from the gun down to the SightX, a switch shows the rays alone, and LiberTEM-holo reads
+  a hologram. It needs the package `libertem-holo`.
 - `examples/three_beams_one_column.ipynb`: a `Ray`, a `GaussianBeam` and a `SeriesRay` through one
   column, and the three results side by side. `examples/series_ray/single_ray_imaging.ipynb`: the
   transfer matrix and images of a two-lens column from one ray.
