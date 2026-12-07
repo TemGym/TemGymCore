@@ -53,8 +53,7 @@ and blurred by the detector's PSF.
 
 ## Parked
 
-Sampled wavefronts (`wave/`), the custom GPU Gaussian renderer (`render/`, also on branch
-`park/gpu-gaussian-renderer`), the SEM reflection work, the holography example and
+The SEM reflection work, the holography example and
 `microscope.py`, the image moments, the atomic potentials and the condenser model were
 removed from this branch in the 2026-11-09 cleanup; branch `park/before-cleanup-2026-11-09`
 keeps them.

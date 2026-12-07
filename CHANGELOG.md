@@ -54,15 +54,16 @@ All notable changes to this project are documented here. The format follows
   lens of the same field. The lens accepts rays only.
 - `Ray.amplitude` (default 1): an absorbing component, such as `SigmoidAperture`, multiplies it
   by its field transmission at the ray. `Detector.intensity_image(rays)` adds `amplitude**2` of
-  each ray to the pixel it reaches, the image of geometric optics. Until now an aperture left
+  each ray to the pixel it reaches, the image of geometric optics. `ray_image` weights its rays
+  by the same amplitude. Until now an aperture left
   rays unchanged, so a ray picture did not show it.
 - `SeriesRay` (`temgym_core.series`): a third kind of beam beside `Ray` and `GaussianBeam`. It
   carries one ray and the derivatives of that ray along a direction of start values, and it
   runs through `run_to_end` and every component. Thin components need no new code: the base
   class applies `jax.experimental.jet` to their ray code. A series ray lives in rotating
-  coordinates: `Rotator`, `RotatingLens` and `ElectromagneticLens` add their image rotation to
-  its `frame_angle` and do not mix x and y; `in_laboratory_frame()` gives laboratory
-  coordinates.
+  coordinates: `Rotator`, `RotatingLens`, `ElectromagneticLens`, `PolePieceLens` and `GlaserLens`
+  add their image rotation to its `frame_angle` and do not mix x and y;
+  `in_laboratory_frame()` gives laboratory coordinates.
 - `ray_map` and `RayMap` (`temgym_core.ray_map`): the position, momentum and pathlength at the end
   of a column as polynomials of the start values, to fifth order by default, with the
   first-order matrix as `RayMap.matrix`.
@@ -113,7 +114,6 @@ All notable changes to this project are documented here. The format follows
   differentiable in the field, the component parameters, the wavelength and the lattice, and `vmap`
   over the voltage for energy spread. A sampling planner raises `SamplingError` (naming the failing
   inequality) instead of returning aliased data; `check="off"` is the expert override.
-  `benchmarks/wave.py` times the branches and `benchmarks/compare_wave.py` gates a regression at 3x.
   Tutorial: *Skipping planes*.
 - `temgym_core.enable_x64()`, `require_x64()` and `x64_enabled()`. Propagation
   (`run_to_end`), rendering (`evaluate_gaussians`), `find_imaging_condition` and the
@@ -228,6 +228,18 @@ All notable changes to this project are documented here. The format follows
 - The source distribution is 340 kB instead of 240 MB.
 
 ### Removed
+- The microscope model and the calibration code of 0.1: `temgym_core.microscope` (`Microscope`,
+  `CurrentTable`, `find_imaging_condition`), `temgym_core.calibration`,
+  `temgym_core.optimization`, `temgym_core.moments`, `temgym_core.scattering`,
+  `temgym_core.reflection_calibration` and `temgym_core.experimental`, with their tests. The
+  examples `examples/sem_reflection/`, `examples/microscope_models/` and
+  `examples/holography/gaussian_biprism_hologram.ipynb` went with them, and so did the folder
+  `archived/`. `examples/microscope_inversion/` and
+  `temgym_core.pyjem_simulator` take their place.
+- The plots of `temgym_core.plotting` that drew the removed microscope model. The legacy plot
+  (`plot_model`, `plot_model_plotly`, `plot_abcd_profile`, `trace_ray_paths`) stays.
+- The benchmarks `benchmarks/hologram_gpu.py`, `benchmarks/compare.py`, `benchmarks/wave.py` and
+  `benchmarks/compare_wave.py`.
 - `FreeSpaceDirCosine`. It moved a ray by dx / (1 + dx**2 + dy**2) per unit length, which is
   not a straight line for any meaning of dx. Use `FreeSpaceExact`.
 - Private helpers `evaluate._build_spatial_bins`, `_SpatialBins`, `_spatial_kernel`,

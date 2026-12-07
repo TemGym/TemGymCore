@@ -9,8 +9,8 @@ from jax.experimental.jet import jet
 from temgym_core.aberrations import KrivanekCoeffs
 from temgym_core.components import (
     RegularPolygonAperture, SigmoidAperture,
-    Deflector, ElectromagneticLens, KrivanekLens, Lens, ODEComponent, Plane,
-    RefractiveIndexLens, Rotator, RotatingLens,
+    Deflector, ElectromagneticLens, GlaserLens, KrivanekLens, Lens, ODEComponent, Plane,
+    PolePieceLens, RefractiveIndexLens, Rotator, RotatingLens,
 )
 from temgym_core.propagator import FreeSpaceExact
 from temgym_core.ray import Ray
@@ -84,6 +84,9 @@ def test_a_rotation_turns_the_frame_and_leaves_the_coordinates():
 @pytest.mark.parametrize("lens", [
     RotatingLens(z=0.02, focal_length=0.015, rotation=40.0, x0=3e-7, y0=-2e-7),
     ElectromagneticLens(z=0.02, turns=1000.0, current=1.2, Gc=2.0, Tc=5e-6, x0=3e-7),
+    PolePieceLens(z=0.02, turns=1000.0, current=3.0, gap=4e-3, bore_radius=2e-3,
+                  x0=3e-7, y0=-2e-7),
+    GlaserLens(z=0.02, turns=1000.0, current=3.0, half_width=3e-3, x0=3e-7, y0=-2e-7),
 ])
 def test_magnetic_lenses_in_rotating_coordinates_match_the_laboratory_trace(lens):
     column = [Deflector(z=0.01, def_x=1e-4, def_y=-2e-4), lens,

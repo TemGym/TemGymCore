@@ -703,12 +703,19 @@ class ElectromagneticLens(Component):
         # therefore be plain numbers here. Values traced by jit or grad raise an error.
         stigmator_is_active = bool(self._stigmator_is_active())
         has_thickness = float(self.thickness) > 0.0
-        focused = series.through_in_laboratory(
-            lambda ray: self._focus_ray_with_fixed_settings(
-                ray, stigmator_is_active, has_thickness
+        angle = self.rotation_angle(series.voltage)
+        cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
+
+        def focus_about_the_lens_axis(ray):
+            # The frame of the series ray turns by the image rotation after this step. The
+            # axis of the lens is written in the turned frame, so it stays where it is.
+            focused = self._focus_ray_with_fixed_settings(ray, stigmator_is_active, has_thickness)
+            return focused.derive(
+                x=focused.x - self.x0 + cos_a * self.x0 + sin_a * self.y0,
+                y=focused.y - self.y0 - sin_a * self.x0 + cos_a * self.y0,
             )
-        )
-        return focused.with_frame_turned(self.rotation_angle(series.voltage))
+
+        return series.through_in_laboratory(focus_about_the_lens_axis).with_frame_turned(angle)
 
     def _apply_thin_lens_gaussian(self, ray, focal_length):
         return Lens(
@@ -844,23 +851,42 @@ class PolePieceLens(Component):
         return (jnp.where(no_power, self.z, self.z + (d - 1) / safe_c),
                 jnp.where(no_power, self.z, self.z + (1 - a) / safe_c))
 
-    def _call_ray(self, ray: Ray) -> Ray:
+    def _focus_ray(self, ray: Ray) -> Ray:
+        """Return the ray after the focusing alone, with its position measured from the lens's axis."""
         m = self.transfer_matrix(ray.voltage)
-        angle = self.rotation_angle(ray.voltage)
-        cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
-        x0, y0 = self.x0 * ray._one, self.y0 * ray._one
-        x, y, dx, dy = ray.x - x0, ray.y - y0, ray.dx, ray.dy
+        x, y = ray.x - self.x0 * ray._one, ray.y - self.y0 * ray._one
+        dx, dy = ray.dx, ray.dy
         fx, fy = m[0, 0] * x + m[0, 1] * dx, m[0, 0] * y + m[0, 1] * dy
         fdx, fdy = m[1, 0] * x + m[1, 1] * dx, m[1, 0] * y + m[1, 1] * dy
         # The excess optical path of a linear map is half the change of r . r'.
         pathlength = ray.pathlength + 0.5 * (fx * fdx + fy * fdy - x * dx - y * dy)
-        return ray.derive(
-            x=x0 + cos_a * fx - sin_a * fy,
-            y=y0 + sin_a * fx + cos_a * fy,
-            dx=cos_a * fdx - sin_a * fdy,
-            dy=sin_a * fdx + cos_a * fdy,
-            pathlength=pathlength,
+        return ray.derive(x=fx, y=fy, dx=fdx, dy=fdy, pathlength=pathlength)
+
+    def _call_ray(self, ray: Ray) -> Ray:
+        focused = self._focus_ray(ray)
+        angle = self.rotation_angle(ray.voltage)
+        cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
+        return focused.derive(
+            x=self.x0 * ray._one + cos_a * focused.x - sin_a * focused.y,
+            y=self.y0 * ray._one + sin_a * focused.x + cos_a * focused.y,
+            dx=cos_a * focused.dx - sin_a * focused.dy,
+            dy=sin_a * focused.dx + cos_a * focused.dy,
         )
+
+    def _call_series(self, series):
+        angle = self.rotation_angle(series.voltage)
+        cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
+
+        def focus_about_the_lens_axis(ray):
+            # The frame of the series ray turns by the image rotation after this step. The
+            # axis of the lens is written in the turned frame, so it stays where it is.
+            focused = self._focus_ray(ray)
+            return focused.derive(
+                x=focused.x + cos_a * self.x0 + sin_a * self.y0,
+                y=focused.y - sin_a * self.x0 + cos_a * self.y0,
+            )
+
+        return series.through_in_laboratory(focus_about_the_lens_axis).with_frame_turned(angle)
 
     def _call_gaussian(self, ray: GaussianBeam):
         """The same linear map for Gaussian beamlets, about the lens's centre.
@@ -1014,7 +1040,9 @@ class GlaserLens(Component):
 
     # The ray map, the Gaussian-beam map and the principal planes need only transfer_matrix,
     # rotation_angle and the axis of the lens, so they are those of PolePieceLens.
+    _focus_ray = PolePieceLens._focus_ray
     _call_ray = PolePieceLens._call_ray
+    _call_series = PolePieceLens._call_series
     _call_gaussian = PolePieceLens._call_gaussian
     principal_planes = PolePieceLens.principal_planes
 

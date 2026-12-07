@@ -136,6 +136,8 @@ Changelog = "https://github.com/TemGym/TemGymCore/blob/main/CHANGELOG.md"
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# Design notes hold parked code that is not linted.
+extend-exclude = ["design"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]

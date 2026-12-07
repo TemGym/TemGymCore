@@ -30,7 +30,8 @@ Rules that tie them together:
 | Rays, propagation | `ray`, `run`, `propagator`, `transfer_matrices`, `coordinate_transforms` |
 | Series rays | `series` (`SeriesRay`), `ray_map` (`ray_map`, `RayMap`), `ray_integral`, `components/ode` (`ODEComponent`, `RefractiveIndexLens`) |
 | Components | `components/` (`planes`, `lenses`, `deflection`, `actions`, `specimens`, `interpolated`) |
-| Gaussian beamlets | `gaussian`, `source`, `evaluate`, `grid` |
+| Gaussian beamlets | `gaussian`, `source`, `evaluate` (public dispatcher), `render/` (GPU renderer), `grid` |
+| Sampled wavefronts (experimental) | `wave/` (`lattice`, `lct`, `planner`, `masks`, `column`, `resample`) |
 | Simulated microscope behind PyJEM | `pyjem_simulator/` (takes any column of components as its hidden optics; nothing in the package imports it) |
 | Plots | `plotting` (to be replaced by one `plot()` entry point) |
 | Constants and aberrations | `constants`, `aberrations` |

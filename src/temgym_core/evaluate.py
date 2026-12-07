@@ -881,19 +881,15 @@ __all__ = [
 
 @lru_cache(maxsize=4)
 def _ray_binner(shape):
-    """Trace rays through components, weight them by the components' intensity transmission and
-    bin them on a detector of ``shape`` (compiled once per shape)."""
-    from .components import GaussianActionComponent
-    from .components._base import _uses_default_log_transmission
+    """Trace rays through components and add the intensity ``amplitude**2`` of each ray to its
+    pixel on a detector of ``shape`` (compiled once per shape)."""
     from .run import run_iter
 
     @jax.jit
     def binned(components, rays, detector):
-        weights = jnp.ones_like(rays.x)
-        for component, at in run_iter(rays, components):
-            if isinstance(component, GaussianActionComponent) and not _uses_default_log_transmission(component):
-                # Rays carry no amplitude: apertures and specimens weight them by intensity.
-                weights *= jnp.exp(2 * component.log_transmission(at.r_xy))
+        for _, at in run_iter(rays, components):
+            pass
+        weights = jnp.broadcast_to(jnp.asarray(at.amplitude, dtype=jnp.float64) ** 2, at.x.shape)
         iy, ix = replace(detector, z=at.z).metres_to_pixels((at.x, at.y))
         inside = (iy >= 0) & (iy < shape[0]) & (ix >= 0) & (ix < shape[1])
         index = jnp.where(inside, iy * shape[1] + ix, 0)
