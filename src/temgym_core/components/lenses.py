@@ -679,37 +679,33 @@ class ElectromagneticLens(Component):
         out = self._focus(ray, self._apply_thin_lens_ray, FreeSpaceParaxial())
         return self._apply_rotation_ray(out, self.rotation_angle(ray.voltage))
 
-    def _focus_ray_with_fixed_settings(self, ray, stigmator_is_active, has_thickness):
-        """Focus a ray as ``_focus`` does, with the two choices of ``_focus`` made beforehand.
+    def _focus_ray_without_choices(self, ray):
+        """Focus a ray as ``_focus`` does, without ``lax.cond``.
 
-        ``jax.experimental.jet`` has no rule for ``lax.cond``.
+        ``jax.experimental.jet`` has no rule for ``lax.cond``. A stigmator at rest is a
+        stigmator with equal focal lengths in x and y. A lens without thickness is two kicks
+        of half strength around a drift of length zero.
         """
         from ..propagator import FreeSpaceParaxial
 
         focal_length = self.focal_length(ray.voltage)
         fx, fy = self._stigmator_focal_lengths(ray.voltage)
+        stigmator_is_active = self._stigmator_is_active()
+        fx = jnp.where(stigmator_is_active, fx, focal_length)
+        fy = jnp.where(stigmator_is_active, fy, focal_length)
 
-        def kick(beam, focal_scale):
-            if stigmator_is_active:
-                return self._apply_thin_stigmator(beam, focal_scale * fx, focal_scale * fy)
-            return self._apply_thin_lens_ray(beam, focal_scale * focal_length)
-
-        if has_thickness:
-            return kick(FreeSpaceParaxial()(kick(ray, 2.0), self.thickness), 2.0)
-        return kick(ray, 1.0)
+        half_kicked = self._apply_thin_stigmator(ray, 2.0 * fx, 2.0 * fy)
+        after_body = FreeSpaceParaxial()(half_kicked, self.thickness)
+        return self._apply_thin_stigmator(after_body, 2.0 * fx, 2.0 * fy)
 
     def _call_series(self, series):
-        # Python makes the two choices below. The thickness and the stigmator strengths must
-        # therefore be plain numbers here. Values traced by jit or grad raise an error.
-        stigmator_is_active = bool(self._stigmator_is_active())
-        has_thickness = float(self.thickness) > 0.0
         angle = self.rotation_angle(series.voltage)
         cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
 
         def focus_about_the_lens_axis(ray):
             # The frame of the series ray turns by the image rotation after this step. The
             # axis of the lens is written in the turned frame, so it stays where it is.
-            focused = self._focus_ray_with_fixed_settings(ray, stigmator_is_active, has_thickness)
+            focused = self._focus_ray_without_choices(ray)
             return focused.derive(
                 x=focused.x - self.x0 + cos_a * self.x0 + sin_a * self.y0,
                 y=focused.y - self.y0 - sin_a * self.x0 + cos_a * self.y0,

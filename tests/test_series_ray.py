@@ -84,6 +84,8 @@ def test_a_rotation_turns_the_frame_and_leaves_the_coordinates():
 @pytest.mark.parametrize("lens", [
     RotatingLens(z=0.02, focal_length=0.015, rotation=40.0, x0=3e-7, y0=-2e-7),
     ElectromagneticLens(z=0.02, turns=1000.0, current=1.2, Gc=2.0, Tc=5e-6, x0=3e-7),
+    ElectromagneticLens(z=0.02, turns=1000.0, current=1.2, Gc=2.0, Tc=0.0, y0=-2e-7,
+                        stigmator_strength_x=0.02, stigmator_strength_y=-0.01),
     PolePieceLens(z=0.02, turns=1000.0, current=3.0, gap=4e-3, bore_radius=2e-3,
                   x0=3e-7, y0=-2e-7),
     GlaserLens(z=0.02, turns=1000.0, current=3.0, half_width=3e-3, x0=3e-7, y0=-2e-7),
@@ -108,6 +110,25 @@ def test_magnetic_lenses_in_rotating_coordinates_match_the_laboratory_trace(lens
         series.in_laboratory_frame().terms(), expected,
         rtol=1e-10, atol=1e-12 * np.abs(expected).max(),
     )
+
+
+def test_electromagnetic_lens_compiles_for_a_series_ray_with_traced_settings():
+    def end_terms(current, thickness_coefficient, stigmator_strength):
+        lens = ElectromagneticLens(
+            z=0.02, turns=1000.0, current=current, Gc=2.0, Tc=thickness_coefficient,
+            stigmator_strength_x=stigmator_strength,
+        )
+        return run_to_end(SeriesRay.along(DIRECTION, 5), [lens, Plane(z=0.05)]).terms()
+
+    for settings in ((1.2, 5e-6, 0.02), (1.2, 0.0, 0.0), (0.7, 5e-6, 0.0)):
+        np.testing.assert_allclose(
+            jax.jit(end_terms)(*settings), end_terms(*settings), rtol=1e-12, atol=0.0
+        )
+
+    by_current = jax.jacfwd(end_terms)(1.2, 5e-6, 0.02)
+    step = 1e-6
+    central = (end_terms(1.2 + step, 5e-6, 0.02) - end_terms(1.2 - step, 5e-6, 0.02)) / (2 * step)
+    np.testing.assert_allclose(by_current, central, rtol=1e-5, atol=1e-9 * np.abs(central).max())
 
 
 def test_ray_map_reproduces_traced_rays_and_the_column_matrix():

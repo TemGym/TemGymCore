@@ -63,7 +63,9 @@ All notable changes to this project are documented here. The format follows
   class applies `jax.experimental.jet` to their ray code. A series ray lives in rotating
   coordinates: `Rotator`, `RotatingLens`, `ElectromagneticLens`, `PolePieceLens` and `GlaserLens`
   add their image rotation to its `frame_angle` and do not mix x and y;
-  `in_laboratory_frame()` gives laboratory coordinates.
+  `in_laboratory_frame()` gives laboratory coordinates. A series ray through
+  `ElectromagneticLens` compiles under `jax.jit` with a traced current, thickness or stigmator
+  strength.
 - `ray_map` and `RayMap` (`temgym_core.ray_map`): the position, momentum and pathlength at the end
   of a column as polynomials of the start values, to fifth order by default, with the
   first-order matrix as `RayMap.matrix`.
