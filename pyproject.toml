@@ -86,6 +86,8 @@ notebooks = [
   "ipykernel>=6",
   "nbclient>=0.10",
   "nbformat>=5.9",
+  # Reads the hologram of examples/gaussian_beams/neoarm_column_viewer.ipynb.
+  "libertem-holo>=1.1",
 ]
 plotly = ["plotly>=5"]
 symbolic = ["sympy>=1.12"]

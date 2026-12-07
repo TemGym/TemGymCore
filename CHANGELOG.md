@@ -147,7 +147,7 @@ All notable changes to this project are documented here. The format follows
 - `examples/gaussian_beams/neoarm_column_viewer.ipynb`: a three-cell console for the same column,
   with its code in `neoarm_console.py`. Particles lie on one side of the beam. A button runs the
   height from the gun down to the SightX, a switch shows the rays alone, and LiberTEM-holo reads
-  a hologram. It needs the package `libertem-holo`.
+  a hologram. It needs the package `libertem-holo`, which the `notebooks` extra installs.
 - `examples/three_beams_one_column.ipynb`: a `Ray`, a `GaussianBeam` and a `SeriesRay` through one
   column, and the three results side by side. `examples/series_ray/single_ray_imaging.ipynb`: the
   transfer matrix and images of a two-lens column from one ray.
