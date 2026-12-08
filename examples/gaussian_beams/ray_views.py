@@ -47,12 +47,12 @@ def draw_side(ax, z, position, colour):
 def draw_parts(ax, column, names, rays, half_width):
     """Draw the parts of ``column`` on ``ax`` with z down the page, and name them on the left.
 
-    ``plot_model`` draws each lens as wide as ``rays`` through it. ``half_width`` (m) is the
-    half width of the view. An empty name leaves a part without a label.
+    ``half_width`` (m) is the half width of the view. Each lens is drawn 0.4 times as wide as the
+    view, whatever the width of ``rays``. An empty name leaves a part without a label.
     """
     plot_model(column, rays=rays, ax=ax, ray_coordinate="x", component_labels=[""] * len(column),
                plot_params=legacy_beam_plot_params(ray_alpha=0.0, solid_beam=False, fill_alpha=0.0,
-                                                component_lw=2.5))
+                                                component_lw=2.5, fixed_xmax=0.4 * half_width))
     heights = {}
     for part, name in zip(column, names):
         if name:

@@ -10,6 +10,7 @@ Lengths are in metres, and z is the height below the specimen.
 """
 import io
 import json
+from functools import partial
 from pathlib import Path
 
 import ipywidgets as widgets
@@ -259,10 +260,18 @@ def draw_column(figure, named, hole_um):
 
 
 PIXELS = 512
+# Near a crossover a beamlet covers much of the picture and the sum is slow, while the amplitude
+# has no fine detail. The picture is then summed on fewer points and its amplitude enlarged:
+# on 256 where a beamlet's radius is over 0.2 of the picture's half width, on 128 where it is over 2.
+# That is three to eight times faster, and the largest difference is 6 of 255 grey levels.
+POINTS_FROM_BEAMLET_WIDTH = ((2.0, 128), (0.2, 256), (0.0, PIXELS))
 RAY_SQUARES = 128
 VIEW_PER_BEAM = 1.3
 SPOT_PER_DIFFRACTION = 6.0
-RENDER = RenderConfig(cutoff=1e-6,
+# On these 512 pixel pictures the row kernel is two to three times faster than the block kernel
+# where a beamlet covers 30 pixels or more, so the block kernel is off.
+# A cutoff of 1e-4 changes a picture by less than a twentieth of a grey level.
+RENDER = RenderConfig(cutoff=1e-4, block_radius=None,
                       class_edges=(4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 4096.0))
 CAMERA_WIDTH = model["camera"]["pixels"] * model["camera"]["pixel_m"]
 
@@ -291,26 +300,35 @@ def beamlets_at(after_each_part, z):
     spot = jnp.minimum(SPOT_PER_DIFFRACTION * wavelength / (jnp.pi * slope_rms),
                        2 * jnp.sum(power * beamlet_radius) / jnp.sum(power))
     # A disc of radius R that is lit evenly has an rms radius of R / sqrt(2).
-    return here, VIEW_PER_BEAM * (jnp.sqrt(2.0) * beam_rms + spot)
+    half_width = VIEW_PER_BEAM * (jnp.sqrt(2.0) * beam_rms + spot)
+    return here, half_width, jnp.sum(power * beamlet_radius) / jnp.sum(power) / half_width
+
+
+@partial(jax.jit, static_argnames="pixels")
+def wave_at(after_each_part, z, fixed_half_width, pixels=PIXELS):
+    """Return the amplitude of the wave at ``z`` (m) and the half width (m) of the image.
+
+    The image follows the beam when ``fixed_half_width`` is zero. The wave is summed on ``pixels`` by
+    ``pixels`` points and its amplitude enlarged to the picture's 512 by 512.
+    """
+    here, half_width, _ = beamlets_at(after_each_part, z)
+    half_width = jnp.where(fixed_half_width > 0, fixed_half_width, half_width)
+    pixel = 2 * half_width / pixels
+    detector = Detector(z=z, pixel_size=(pixel, pixel), shape=(pixels, pixels))
+    amplitude = jnp.abs(evaluate_gaussians(here, detector, method="sparse", config=RENDER))
+    return jax.image.resize(amplitude, (PIXELS, PIXELS), "cubic"), half_width
 
 
 @jax.jit
-def wave_at(after_each_part, z, fixed_half_width):
-    """Return the amplitude of the wave at ``z`` (m) and the half width (m) of the image.
-
-    The image follows the beam when ``fixed_half_width`` is zero.
-    """
-    here, half_width = beamlets_at(after_each_part, z)
-    half_width = jnp.where(fixed_half_width > 0, fixed_half_width, half_width)
-    pixel = 2 * half_width / PIXELS
-    detector = Detector(z=z, pixel_size=(pixel, pixel), shape=(PIXELS, PIXELS))
-    return jnp.abs(evaluate_gaussians(here, detector, method="sparse", config=RENDER)), half_width
+def beamlet_per_picture(after_each_part, z):
+    """Return the mean radius of a beamlet at ``z`` (m) as a fraction of the picture's half width."""
+    return beamlets_at(after_each_part, z)[2]
 
 
 @jax.jit
 def rays_at(after_each_part, z):
     """Return x and y (m) and the power of each ray at ``z`` (m), and the half width (m) of the image."""
-    here, half_width = beamlets_at(after_each_part, z)
+    here, half_width, _ = beamlets_at(after_each_part, z)
     return here.x, here.y, jnp.abs(here.amplitude) ** 2, half_width
 
 
@@ -329,31 +347,42 @@ def image_at(after_each_part, z, rays_only, fixed_half_width=0.0):
         x, y, power, half_width = rays_at(after_each_part, z)
         half_width = fixed_half_width or float(half_width)
         return ray_picture(x, y, power, half_width), half_width
-    amplitude, half_width = wave_at(after_each_part, z, fixed_half_width)
+    beamlet_width = 0.0 if fixed_half_width else float(beamlet_per_picture(after_each_part, z))
+    pixels = next(points for width, points in POINTS_FROM_BEAMLET_WIDTH if beamlet_width >= width)
+    amplitude, half_width = wave_at(after_each_part, z, fixed_half_width, pixels=pixels)
     return np.asarray(amplitude), float(half_width)
 
 
 def as_png(picture):
-    """Return a grey picture, scaled to its largest value, as PNG bytes."""
+    """Return a picture as PNG bytes. An array is taken as grey and scaled to its largest value."""
+    if isinstance(picture, np.ndarray):
+        picture = Image.fromarray((255 * picture / picture.max()).astype(np.uint8))
     png = io.BytesIO()
-    Image.fromarray((255 * picture / picture.max()).astype(np.uint8)).save(png, format="png", compress_level=1)
+    picture.save(png, format="png", compress_level=1)
     return png.getvalue()
 
 
 def slider(label, low, high, step, value=0.0):
     return widgets.FloatSlider(value=value, min=low, max=high, step=step, description=label,
-                               continuous_update=False, style={"description_width": "170px"},
-                               layout=widgets.Layout(width="480px"))
+                               continuous_update=True, style={"description_width": "230px"},
+                               layout=widgets.Layout(width="540px"))
 
 
 TO_SI = dict(kick=1e-6, c10=1e-6, c12=1e-6, phi12=np.pi / 180, c30=1e-3, tilt_x=1e-6, tilt_y=1e-6,
              shift_x=1e-9, shift_y=1e-9)
 # The heights of the height slider run from the SightX up to the gun in steps of 5 mm.
 # The steps are 0.5 mm within 10 mm of the specimen and 0.05 mm within 1 mm of it.
+# In the first 5 mm below the gun the point spreads into rings and then a disc. The 40 heights there
+# start 0.02 mm below the gun, and each is 15 % further from it than the one before.
 coarse_mm = np.arange(source_z * 1e3, camera_z * 1e3, 5.0)
 near_mm, nearest_mm = np.arange(-10, 10.01, 0.5), np.arange(-1, 1.001, 0.05)
-heights_mm = np.unique(np.round(np.concatenate([coarse_mm, near_mm, nearest_mm, [camera_z * 1e3]]), 3))
+HEIGHTS_BELOW_GUN = 40
+below_gun_mm = source_z * 1e3 + np.geomspace(0.02, 5.0, HEIGHTS_BELOW_GUN, endpoint=False)
+heights_mm = np.unique(np.round(np.concatenate(
+    [coarse_mm, below_gun_mm, near_mm, nearest_mm, [camera_z * 1e3]]), 3))
 HEIGHTS_FROM_BOTTOM = heights_mm[::-1] * 1e-3
+# The run down the column takes 60 ms a height, and 150 ms a height while the point spreads out.
+RUN_MS, SLOW_RUN_MS, SLOW_RUN_STEPS = 60, 150, HEIGHTS_BELOW_GUN + 1
 
 
 class Console:
@@ -366,11 +395,11 @@ class Console:
         self.controls = dict(
             magnification=widgets.SelectionSlider(
                 options=list(rows), value=DEFAULTS["magnification"], description="magnification",
-                continuous_update=False, style={"description_width": "170px"},
-                layout=widgets.Layout(width="480px")),
+                continuous_update=True, style={"description_width": "230px"},
+                layout=widgets.Layout(width="540px")),
             hole_um=widgets.Dropdown(options=HOLES_UM, value=DEFAULTS["hole_um"],
                                      description="condenser aperture (µm)",
-                                     style={"description_width": "170px"}),
+                                     style={"description_width": "230px"}),
             kick=slider("biprism kick (µrad)", -300, 300, 5, 1e6 * DEFAULTS["kick"]),
             tilt_x=slider("beam tilt x (µrad)", -500, 500, 5),
             tilt_y=slider("beam tilt y (µrad)", -500, 500, 5),
@@ -378,18 +407,19 @@ class Console:
             shift_y=slider("beam shift y (nm)", -300, 300, 5),
             c10=slider("defocus C10 (µm)", -50, 50, 0.5),
             c12=slider("astigmatism C12 (µm)", 0, 50, 0.5),
-            phi12=slider("its direction (degrees)", 0, 180, 5),
+            phi12=slider("astigmatism direction (degrees)", 0, 180, 5),
             c30=slider("spherical C30 (mm)", 0, 2000, 10),
         )
         at_specimen = int(np.argmin(np.abs(HEIGHTS_FROM_BOTTOM)))
         self.height = widgets.IntSlider(value=at_specimen, min=0, max=len(HEIGHTS_FROM_BOTTOM) - 1,
                                         orientation="vertical", readout=False,
                                         layout=widgets.Layout(height="512px"))
-        self.run_down = widgets.Play(value=0, min=0, max=len(HEIGHTS_FROM_BOTTOM) - 1, interval=60,
+        self.run_down = widgets.Play(value=0, min=0, max=len(HEIGHTS_FROM_BOTTOM) - 1, interval=RUN_MS,
                                      show_repeat=False)
         self.view_column = widgets.Button(description="View column", icon="play")
         self.rays_only = widgets.ToggleButton(value=False, description="Rays only")
-        self.shown = widgets.Image(format="png")
+        self.rays_shown = widgets.Image(format="png", layout=widgets.Layout(width="640px", height="384px"))
+        self.beam_shown = widgets.Image(format="png", layout=widgets.Layout(width="512px", height="512px"))
         self.on_camera = widgets.Image(format="png", layout=widgets.Layout(width="384px", height="384px"))
         self.caption, self.camera_caption = widgets.HTML(), widgets.HTML()
         self.ray_views_for = {}
@@ -404,35 +434,39 @@ class Console:
         self.panel = widgets.VBox([
             widgets.HBox([widgets.VBox(settings[:7]), widgets.VBox(settings[7:])]),
             widgets.HBox([self.view_column, self.run_down, self.rays_only]), self.caption,
-            widgets.HBox([self.height, self.shown, widgets.VBox([self.on_camera, self.camera_caption])])])
+            widgets.HBox([self.height, self.rays_shown, self.beam_shown, widgets.VBox([self.on_camera, self.camera_caption])])])
 
     def ray_views(self):
-        """Return the picture of the ray views for this magnification and aperture, and their axes."""
+        """Return the picture of the ray views for this magnification and aperture, its axes and its red.
+
+        The picture has a palette of colours, which makes its PNG six times faster to write than one
+        of red, green and blue. The red of the height's line is one more colour of the palette.
+        """
         key = (self.setting["magnification"], self.setting["hole_um"])
         if key not in self.ray_views_for:
             side = Figure(figsize=(10, 6), dpi=64)
             canvas = FigureCanvasAgg(side)
             views = draw_column(side, self.named, self.setting["hole_um"])
             canvas.draw()
-            self.ray_views_for[key] = Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB"), views
+            picture = Image.fromarray(np.asarray(canvas.buffer_rgba())).convert("RGB").quantize(255)
+            red = len(picture.getcolors())
+            picture.putpalette(picture.getpalette()[:3 * red] + [255, 0, 0])
+            self.ray_views_for[key] = picture, views, red
         return self.ray_views_for[key]
 
     def show(self, _=None):
         """Show the ray views with a red line at the slider's height, and the beam at that height."""
         z = float(HEIGHTS_FROM_BOTTOM[self.height.value])
         picture, half_width = image_at(self.after, z, self.rays_only.value)
-        side_picture, views = self.ray_views()
-        both = Image.new("RGB", (side_picture.width + PIXELS, max(side_picture.height, PIXELS)), "white")
-        both.paste(side_picture, (0, 0))
-        both.paste(Image.open(io.BytesIO(as_png(picture))), (side_picture.width, 0))
+        side_picture, views, red = self.ray_views()
+        side_picture = side_picture.copy()
         view = views[0] if z < 0 else views[1]
         left, row = view.transData.transform((-VIEW_HALF_WIDTH, z))
         right, _ = view.transData.transform((VIEW_HALF_WIDTH, 0.0))
-        ImageDraw.Draw(both).line([(left, side_picture.height - row), (right, side_picture.height - row)],
-                                  fill="red", width=2)
-        png = io.BytesIO()
-        both.save(png, format="png", compress_level=1)
-        self.shown.value = png.getvalue()
+        ImageDraw.Draw(side_picture).line([(left, side_picture.height - row), (right, side_picture.height - row)],
+                                          fill=red, width=2)
+        self.rays_shown.value = as_png(side_picture)
+        self.beam_shown.value = as_png(picture)
         above = [name for name, at in zip(["gun", *names], [source_z, *part_z]) if at <= z][-1]
         below = [name for name, at in zip([*names, "SightX"], [*part_z, camera_z])
                  if at > z or name == "SightX"][0]
@@ -463,6 +497,7 @@ class Console:
         self.run_down.playing = True
 
     def follow_run(self, change):
+        self.run_down.interval = SLOW_RUN_MS if change["new"] < SLOW_RUN_STEPS else RUN_MS
         self.height.value = len(HEIGHTS_FROM_BOTTOM) - 1 - change["new"]
 
 
