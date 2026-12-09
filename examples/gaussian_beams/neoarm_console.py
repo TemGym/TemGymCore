@@ -222,7 +222,11 @@ slope_step = cone * np.sqrt(np.pi / BEAMLETS)
 waist = wavelength / (np.pi * SPREAD_PER_STEP * slope_step)
 beam = point_source_wave(BEAMLETS, cone, waist, voltage, z0=source_z)
 
-VIEW_HALF_WIDTH = 150e-6
+# Each ray view is 15 % wider than the widest ray in it. Below PL1 the beam widens to tens of millimetres
+# on the green screen. In the lower view the beam above PL1 is therefore a thin line. The lenses and
+# deflectors stay as wide as the view, because the rays that size them run to the bottom of the view.
+VIEW_PER_RAYS = 1.15
+SCREEN_NAME = "Green Screen"
 # Parts that lie close together share one label, and the coils of CLA1 and CLA2 have none.
 LABELS = {"aperture": "", UPPER_COILS: "", LOWER_COILS: "", "specimen": "", "objective turn": ""}
 
@@ -232,8 +236,8 @@ def draw_column(figure, named, hole_um):
     at_rest = {Deflector: lambda part: Deflector(z=part.z, def_x=0.0, def_y=0.0),
                PhaseBiprism: lambda part: PhaseBiprism(z=part.z, strength=0.0, width=WIRE_WIDTH),
                RotatingLens: lambda part: Lens(z=part.z, focal_length=part.focal_length),
-               Rotator: lambda part: Plane(z=part.z),
                KrivanekLens: lambda part: Lens(z=part.z, focal_length=part.focal_length),
+               Rotator: lambda part: Plane(z=part.z),
                InterpolatedSample2D: lambda part: Plane(z=part.z)}
     drawn = [(name, at_rest.get(type(part), lambda part: part)(part)) for name, part in named]
     unturned = [part for _, part in drawn]
@@ -244,16 +248,22 @@ def draw_column(figure, named, hole_um):
     z, position = trace(sorted([*unturned, *planes], key=lambda part: float(part.z)), rays)
     views = figure.subplots(1, 2)
     for axes, top, bottom, title in ((views[0], source_z, 0.0, "from the gun's crossover to the specimen"),
-                                     (views[1], 0.0, camera_z, "from the specimen to the SightX")):
+                                     (views[1], 0.0, camera_z, f"from the specimen to the {SCREEN_NAME}")):
         parts = [(name, part) for name, part in drawn if top <= float(part.z) <= bottom]
         above = tuple(part for part in unturned if float(part.z) < top) + (Plane(z=top),)
-        draw_parts(axes, [part for _, part in parts], [LABELS.get(name, name) for name, _ in parts],
-                   run_to_end(rays, above), VIEW_HALF_WIDTH)
+        in_view = (z >= top) & (z <= bottom)
+        half_width = VIEW_PER_RAYS * np.abs(position[in_view, :-1]).max()
+        draw_parts(axes, [*(part for _, part in parts), Plane(z=bottom)],
+                   [*(LABELS.get(name, name) for name, _ in parts), ""], run_to_end(rays, above), half_width)
+        if half_width > 1e-3:
+            axes.xaxis.set_major_formatter(lambda x, _: f"{x * 1e3:g}")
+            axes.set_xlabel("across the axis (mm)")
         draw_side(axes, z, position, "tab:blue")
         axes.set_ylim(bottom, top)
         axes.set_title(title, fontsize=10)
     box = (model["corrector"]["top_z_m"], model["corrector"]["bottom_z_m"])
-    views[0].add_patch(Rectangle((-0.7 * VIEW_HALF_WIDTH, box[0]), 1.4 * VIEW_HALF_WIDTH, box[1] - box[0],
+    box_half_width = 0.7 * views[0].get_xlim()[1]
+    views[0].add_patch(Rectangle((-box_half_width, box[0]), 2 * box_half_width, box[1] - box[0],
                                  fill=False, edgecolor="k", linewidth=1, zorder=999))
     figure.subplots_adjust(left=0.12, right=0.97, top=0.93, bottom=0.1, wspace=0.45)
     return views
@@ -421,7 +431,7 @@ class Console:
         self.rays_shown = widgets.Image(format="png", layout=widgets.Layout(width="640px", height="384px"))
         self.beam_shown = widgets.Image(format="png", layout=widgets.Layout(width="512px", height="512px"))
         self.on_camera = widgets.Image(format="png", layout=widgets.Layout(width="384px", height="384px"))
-        self.caption, self.camera_caption = widgets.HTML(), widgets.HTML()
+        self.caption, self.camera_caption, self.beam_caption = widgets.HTML(), widgets.HTML(), widgets.HTML()
         self.ray_views_for = {}
         for control in self.controls.values():
             control.observe(self.new_column, names="value")
@@ -434,7 +444,8 @@ class Console:
         self.panel = widgets.VBox([
             widgets.HBox([widgets.VBox(settings[:7]), widgets.VBox(settings[7:])]),
             widgets.HBox([self.view_column, self.run_down, self.rays_only]), self.caption,
-            widgets.HBox([self.height, self.rays_shown, self.beam_shown, widgets.VBox([self.on_camera, self.camera_caption])])])
+            widgets.HBox([self.height, self.rays_shown, widgets.VBox([self.beam_caption, self.beam_shown]),
+                          widgets.VBox([self.camera_caption, self.on_camera])])])
 
     def ray_views(self):
         """Return the picture of the ray views for this magnification and aperture, its axes and its red.
@@ -461,26 +472,28 @@ class Console:
         side_picture, views, red = self.ray_views()
         side_picture = side_picture.copy()
         view = views[0] if z < 0 else views[1]
-        left, row = view.transData.transform((-VIEW_HALF_WIDTH, z))
-        right, _ = view.transData.transform((VIEW_HALF_WIDTH, 0.0))
+        low, high = view.get_xlim()
+        left, row = view.transData.transform((low, z))
+        right, _ = view.transData.transform((high, 0.0))
         ImageDraw.Draw(side_picture).line([(left, side_picture.height - row), (right, side_picture.height - row)],
                                           fill=red, width=2)
         self.rays_shown.value = as_png(side_picture)
         self.beam_shown.value = as_png(picture)
+        self.beam_caption.value = f"<b>Beam at z = {z * 1e3:.2f} mm</b>"
         above = [name for name, at in zip(["gun", *names], [source_z, *part_z]) if at <= z][-1]
-        below = [name for name, at in zip([*names, "SightX"], [*part_z, camera_z])
-                 if at > z or name == "SightX"][0]
+        below = [name for name, at in zip([*names, SCREEN_NAME], [*part_z, camera_z])
+                 if at > z or name == SCREEN_NAME][0]
         unit, scale = ("mm", 1e3) if half_width > 1e-3 else ("µm", 1e6)
         self.caption.value = (f"z = {z * 1e3:.3f} mm, between {above} and {below}. "
                               f"The image is {2 * half_width * scale:.3g} {unit} wide.")
 
     def show_camera(self, _=None):
-        """Show the whole SightX for the current column, and the beam at the slider's height."""
+        """Show the whole green screen for the current column, and the beam at the slider's height."""
         picture, _ = image_at(self.after, camera_z, self.rays_only.value, fixed_half_width=CAMERA_WIDTH / 2)
         self.on_camera.value = as_png(picture)
         width_mm = magnification_of[self.setting["magnification"]] * 100e-9 * 1e3
-        self.camera_caption.value = (f"The whole SightX, 120 mm wide. In focus, 100 nm of the specimen "
-                                     f"are {width_mm:.1f} mm.")
+        self.camera_caption.value = (f"<b>Beam on {SCREEN_NAME}</b><br>120 mm wide. In focus, 100 nm of the "
+                                     f"specimen are {width_mm:.1f} mm.")
         self.show()
 
     def new_column(self, _=None):
@@ -552,27 +565,21 @@ def show_hologram():
     sideband = HoloParams.from_hologram(empty_hologram, out_shape=(READ_PIXELS, READ_PIXELS), sb=side)
     empty_wave = reconstruct_hologram(empty_hologram, sideband)
     measured = reconstruct_hologram(hologram, sideband) / empty_wave
-    true_phase, true_log_amplitude = specimen_seen_on_camera()
+    true_phase, _ = specimen_seen_on_camera()
     at_centre = np.abs(empty_wave[READ_PIXELS // 2, READ_PIXELS // 2])
     band = binary_erosion(np.abs(empty_wave) > 0.5 * at_centre, iterations=10)
     phase_error = np.angle(measured * np.exp(-1j * true_phase))[band]
-    amplitude_error = (np.abs(measured) - np.exp(true_log_amplitude))[band]
     print(f"phase read by LiberTEM-holo: rms error {np.sqrt(np.mean(phase_error**2)):.4f} rad, "
           f"for a largest phase of {true_phase[band].max():.2f} rad")
-    print(f"amplitude read by LiberTEM-holo: rms error {np.sqrt(np.mean(amplitude_error**2)):.4f}, "
-          f"for a lowest amplitude of {np.exp(true_log_amplitude[band]).min():.2f}")
     extent = np.array([-1, 1, -1, 1]) * HOLOGRAM_PIXELS * HOLOGRAM_PIXEL * 1e3 / 2
-    figure, grid = plt.subplots(2, 3, figsize=(17, 11), layout="constrained")
+    figure, grid = plt.subplots(2, 2, figsize=(11.5, 11), layout="constrained")
     middle = slice(HOLOGRAM_PIXELS // 2 - 24, HOLOGRAM_PIXELS // 2 + 24)
     pictures = (
         (hologram, "gray", "hologram on the camera", None, extent),
         (np.where(band, np.angle(measured), np.nan), "viridis", "phase from LiberTEM-holo (rad)", (0, 2.5),
          extent),
-        (np.where(band, np.abs(measured), np.nan), "gray", "amplitude from LiberTEM-holo", (0.5, 1.1),
-         extent),
-        (hologram[middle, middle], "gray", "48 by 48 pixels at its centre", None, None),
-        (true_phase, "viridis", "phase of the specimen (rad)", (0, 2.5), extent),
-        (np.exp(true_log_amplitude), "gray", "amplitude behind the specimen", (0.5, 1.1), extent))
+        (hologram[middle, middle], "gray", "fringes", None, None),
+        (true_phase, "viridis", "phase of the specimen (rad)", (0, 2.5), extent))
     for axes, (picture, colours, title, limits, size) in zip(grid.ravel(), pictures):
         low, high = limits or (None, None)
         shown_picture = axes.imshow(picture, cmap=colours, extent=size, vmin=low, vmax=high)
