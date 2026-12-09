@@ -6,7 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0rc1] - 2026-12-09
+
 ### Added
+- NEOARM viewer (`examples/gaussian_beams/neoarm_console.py`, `neoarm_column_viewer.ipynb`): the
+  lower ray view runs from the specimen to the Green Screen at full width, the beam pictures are
+  titled "Beam at z" and "Beam on Green Screen", and the hologram figure shows the phase read by
+  LiberTEM-holo beside the true phase.
+- Two figures of one Gaussian beamlet at the edge of a biprism wire:
+  `beamlet_at_biprism_edge.py` (amplitude and phase below the wire) and `beamlet_side_view.py`
+  (the beamlet comes straight down and leaves the wire tilted).
 - The simulated microscope has ADF1 frames in STEM mode, for hidden optics of the whole console.
   `SimulatedMicroscope.adf1_expected_image` scans the probe, the beam at the specimen from the
   present lens and deflector values, over a square field of 2 um on 512 x 512 points. The signal is
