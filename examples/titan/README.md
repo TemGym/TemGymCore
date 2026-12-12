@@ -22,32 +22,43 @@ are "focus" conditions, which emtwin solves when it builds the column.
 
 ## Results
 
-| Setting | Integrated paraxial rays | TemGym `GlaserLens`, one full bell per lens |
-|---|---|---|
-| 16 LM magnifications | equal to the label, within 0.001 % | from -14.6 % (27.5x) to +2.1 % (930x), image out of focus by up to 0.2 m |
-| 21 camera lengths | equal to the label, within 0.001 % | not computed, see below |
-| nominal TEM | 1079x (EDMORE's challenge says about 1100x) | not computed |
+The script computes each setting in three ways. It integrates the paraxial rays itself, as emtwin
+does. It traces rays with TemGym through one `AxialFieldLens` that holds the sum of all the cut-off
+fields from the specimen to the camera. And it uses one TemGym `GlaserLens` per lens, a full bell.
+
+| Setting | Integrated rays | TemGym `AxialFieldLens` | TemGym `GlaserLens`, one per lens |
+|---|---|---|---|
+| 16 LM magnifications | equal to the label, within 0.0001 % | equal to the label, within 0.0001 % | from -14.6 % (27.5x) to +2.1 % (930x), and not in focus |
+| 21 camera lengths | equal to the label, within 0.0001 % | equal to the label, within 0.0001 % | cannot start at the specimen |
+| nominal TEM | 1079x (EDMORE's challenge says about 1100x) | 1079x | cannot start at the specimen |
 
 - The image rotation from the specimen to the camera is 299 to 493 degrees in LM, 534 to 664
-  degrees in diffraction, and 455 degrees at the nominal TEM setting.
+  degrees in diffraction, and 455 degrees at the nominal TEM setting. TemGym gives the same angles.
+- With one `GlaserLens` per lens, the image is not in focus on the camera. A ray that leaves the
+  specimen at 1 mrad lands 0.22 mm (27.5x) to 1.34 mm (930x) away from the image point.
 - The objective needs 3.70 T to image the specimen on the SA aperture plane. The file holds
   1.84 T, which is the starting value of emtwin's solver. The camera lengths come out right only
   with the solved field.
+- The script takes about 20 minutes on one CPU. Most of it is the 21 focus solves of the objective.
 
-## What does not fit TemGym yet
+## AxialFieldLens
 
-- `GlaserLens` is a full bell. emtwin's bells are cut off at 20 half-widths, which removes about
-  6 % of the field integral, and neighbouring fields overlap. One `GlaserLens` per lens therefore
-  gives wrong magnifications and a defocused image.
-- `GlaserLens` acts at the centre of its field. It cannot start a ray at the specimen, which sits
-  in the middle of the objective field.
-- TemGym has no component that integrates the paraxial ray equation through a given axial
-  field. Such a component would carry the Titan column, and also a measured field of any lens.
+`AxialFieldLens` is a new TemGym component. It takes the magnetic field on the axis, sampled at
+equal steps, and spans the column from its first sample to its last. It integrates the paraxial ray
+equation in the rotating frame and turns the result by the integral of the field. So it carries
+overlapping and cut-off fields, a measured field, and a specimen inside the objective field. Its
+tests compare it with `HardEdgeSolenoid` for a uniform field and with `GlaserLens` for a wide bell.
+
+- It follows rays and series rays. It refuses Gaussian beams, because a long field has several
+  crossovers and the coherent factor would need the Gouy phase of each.
+- Where an end lies inside the field, its slopes are the canonical slopes: the slopes of the
+  rotating frame, turned into the laboratory frame. Outside the field they are the directions of
+  flight.
 
 ## Open questions
 
-- Should TemGym get a component for a given axial field (or a sum of cut-off Glaser bells), so
-  that the whole Titan column runs through `run_to_end`?
+- Should `AxialFieldLens` also carry Gaussian beams? It would need short pieces of field or the
+  Gouy phase of every crossover.
 - The Titan numbers are the design of a digital twin, not measurements. The half-widths (8, 5,
   2.5 and 2 mm) look chosen. The image rotations of the twin come from a Talos F200X table. Which
   real Titan measurements could we get?

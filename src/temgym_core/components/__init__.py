@@ -35,6 +35,7 @@ from .lenses import (
     ElectromagneticLens,
     PolePieceLens,
     GlaserLens,
+    AxialFieldLens,
     FourierTransform,
 )
 from .deflection import (
@@ -101,6 +102,7 @@ __all__ = [
     "ElectromagneticLens",
     "PolePieceLens",
     "GlaserLens",
+    "AxialFieldLens",
     "ABCDTransfer",
     "SigmoidAperture",
     "RegularPolygonAperture",

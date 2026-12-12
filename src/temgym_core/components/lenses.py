@@ -30,6 +30,7 @@ from ..aberrations import (
     W_krivanek_cartesian,
 )
 from ..constants import (
+    VACUUM_PERMEABILITY,
     compute_Rc_from_voltage,
     effective_accelerating_potential,
 )
@@ -1041,6 +1042,107 @@ class GlaserLens(Component):
     _call_series = PolePieceLens._call_series
     _call_gaussian = PolePieceLens._call_gaussian
     principal_planes = PolePieceLens.principal_planes
+
+
+@jdc.pytree_dataclass
+class AxialFieldLens(Component):
+    """Magnetic lenses given by their field on the axis, sampled at equal steps.
+
+    The field may be any sum of lenses, with overlapping or cut-off fields, as a measured or
+    computed field is. The component spans the column from ``z`` to ``z + length``. It maps a ray
+    at its entrance to the ray at its exit, from a fourth-order Runge-Kutta integration of the
+    paraxial ray equation in the rotating (Larmor) frame. Each step spans two samples, so the
+    integration needs no interpolation. The image rotation is the integral of the field times
+    ``Rc / mu0``, so it has the sign of :class:`GlaserLens` for a positive field.
+
+    The entrance and the exit may lie inside the field, for example at a specimen inside the
+    objective lens. There the slopes in and out are the canonical slopes: the slopes in the
+    rotating frame, turned into the laboratory frame. Outside the field they are the directions of
+    flight. A phase gradient of a specimen changes the canonical slope. The lens accepts rays and
+    series rays. A Gaussian beam can pass more than one crossover in a long field, so the lens does
+    not accept it.
+
+    Parameters
+    ----------
+    z : float
+        Position of the first sample and of the entrance, in metres.
+    field : jnp.ndarray
+        Axial field in tesla at ``z``, ``z + spacing``, ``z + 2 spacing`` and so on. The number of
+        samples is odd and at least three.
+    spacing : float
+        Distance between samples, in metres. It must resolve the narrowest lens.
+    x0, y0 : float
+        Axis of the field, in metres. A field off the optical axis focuses and rotates about its
+        own axis.
+    """
+
+    z: float
+    field: jnp.ndarray
+    spacing: float
+    x0: float = 0.0
+    y0: float = 0.0
+
+    @property
+    def length(self) -> float:
+        """Distance from the entrance to the exit, in metres."""
+        return self.spacing * (jnp.shape(self.field)[0] - 1)
+
+    def rotation_angle(self, voltage: float) -> float:
+        """Image rotation in radians from entrance to exit, by Simpson's rule on the samples."""
+        b = jnp.asarray(self.field)
+        integral = self.spacing / 3 * jnp.sum(b[:-2:2] + 4 * b[1:-1:2] + b[2::2])
+        return compute_Rc_from_voltage(voltage) / VACUUM_PERMEABILITY * integral
+
+    def transfer_matrix(self, voltage: float) -> jnp.ndarray:
+        """The 2x2 matrix from entrance to exit, in the rotating frame.
+
+        It acts on (r, r') and holds the focusing alone. Entries broadcast over ``voltage``.
+        """
+        samples = jnp.shape(self.field)[0]
+        if samples < 3 or samples % 2 == 0:
+            raise ValueError(
+                f"AxialFieldLens needs an odd number of samples, at least 3, not {samples}."
+            )
+        larmor_per_tesla = jnp.asarray(compute_Rc_from_voltage(voltage)) / VACUUM_PERMEABILITY
+        return _axial_field_transfer(larmor_per_tesla, jnp.asarray(self.field), self.spacing)
+
+    def _focus_ray(self, ray: Ray) -> Ray:
+        """Return the ray at the exit after the focusing alone, about the field's axis."""
+        return PolePieceLens._focus_ray(self, ray).derive(z=ray.z + self.length)
+
+    # The ray and series maps need only _focus_ray, rotation_angle and the axis of the field.
+    _call_ray = PolePieceLens._call_ray
+    _call_series = PolePieceLens._call_series
+
+    def _call_gaussian(self, ray: GaussianBeam) -> GaussianBeam:
+        raise NotImplementedError(
+            "AxialFieldLens follows rays only. Its coherent factor would need the Gouy phase of "
+            "every crossover in the field."
+        )
+
+
+@jax.jit
+def _axial_field_transfer(larmor_per_tesla, field, spacing):
+    """The 2x2 transfer of :class:`AxialFieldLens`, entrance to exit, rotating frame."""
+    step = 2 * spacing
+
+    def slope(b, m):
+        r, dr = m
+        return jnp.stack([dr, -(larmor_per_tesla * b) ** 2 * r])
+
+    def rk4(m, b):
+        start, middle, end = b
+        k1 = slope(start, m)
+        k2 = slope(middle, m + step / 2 * k1)
+        k3 = slope(middle, m + step / 2 * k2)
+        k4 = slope(end, m + step * k3)
+        return m + step / 6 * (k1 + 2 * k2 + 2 * k3 + k4), None
+
+    one, zero = jnp.ones_like(larmor_per_tesla), jnp.zeros_like(larmor_per_tesla)
+    start = jnp.stack([jnp.stack([one, zero]), jnp.stack([zero, one])], axis=1)
+    triples = jnp.stack([field[:-2:2], field[1:-1:2], field[2::2]], axis=1)
+    m, _ = lax.scan(rk4, start, triples)
+    return m
 
 
 @jdc.pytree_dataclass(kw_only=True)
