@@ -47,19 +47,18 @@ and import the forward-modelling primitives from `temgym_core.axial_map` (also l
   - `aperture_pupil_and_specimen_map(...)`: Traces `z = 0 -> z_c2_aperture` (`order=1`) to obtain the
     exact source solid angle `log_omega` and aperture-centered chief ray, then expands
     `z = 0 -> z_specimen` (`order=3`) around that chief ray.
-  - `bragg_camera_maps(...)`: Expands `z_specimen -> z_camera` (`order=3`) around `y_spec0` (`1`
-    bundle when `specimen=False`, or `5` simultaneous Au `{200}` Bragg bundles
-    `0, (±θ_B, 0), (0, ±θ_B)` when `specimen=True`).
+  - `tilted_bundle_ray_maps(...)`: Expands `z_start -> z_end` (`order=3`) around `y0_base` tilted by
+    any `(B, 2)` array `slope_kicks_xy` of angular kicks (e.g. `[[0, 0]]` bright-field or `(0, 0)`
+    plus arbitrary crystal diffraction kicks from `BraggSample`).
   - `section_ray_map(...)`: Post-accelerator magnetic section returning a native
     `temgym_core.ray_map.RayMap`.
 - **Stage 2 — Specimen Quadrature & Detector ROI Splatting (`src/temgym_core/axial_map.py`):**
   - `aperture_source_quadrature(aperture_points, source_nodes)`
   - `periodic_grating_transmission_1d(...)`: Smooth 5-period `erf` + 2-harmonic Fourier analytical
-    beamlet open-hole probability for periodic square-bar gratings (`463 nm` pitch).
+    beamlet open-hole probability for periodic square-bar gratings.
   - `fast_gaussian_splat(...)`: `O(N_spots)` local `(2 * stencil_half + 1)^2` pixel-box Gaussian
-    integrator matching `temgym_core.evaluate.gaussian_intensity_image` to `~1e-15`.
-  - `render_aperture_bragg_shot(..., method="stencil" | "gemm")`: Full Stage-2 renderer mapping
-    `(m_ap, c_sp, m_sp, c_cams)` to a `(crop_px, crop_px)` detector image.
+    integrator matching `temgym_core.evaluate.gaussian_intensity_image` to `~1e-15` (composed in
+    `examples/titan/titan_forward_benchmark.py` via `render_titan_example_shot`).
 
 Keep these function signatures and `tests/test_axial_map.py` passing so downstream consumers pick up
 any speedups as a drop-in upgrade.
