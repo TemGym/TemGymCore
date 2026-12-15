@@ -129,8 +129,11 @@ def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_pi
     lz, lhw, lgain, lhyst, dz, dgain, drot, _ = unpack_52_params(u52)
     lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
     dbxy = deflector_fields_T(defl5, dgain, drot)
-    th_b = float(energy2wavelength(VOLTAGE_V)) / 2.039e-10
-    kicks_xy = jnp.array([[0.0, 0.0], [th_b, 0.0], [-th_b, 0.0], [0.0, th_b], [0.0, -th_b]], dtype=jnp.float64)
+    th_b = jnp.asarray(energy2wavelength(VOLTAGE_V), dtype=jnp.float64) / 2.039e-10
+    z0 = jnp.zeros_like(th_b)
+    kicks_xy = jnp.stack(
+        [jnp.stack([z0, z0]), jnp.stack([th_b, z0]), jnp.stack([-th_b, z0]), jnp.stack([z0, th_b]), jnp.stack([z0, -th_b])]
+    )
     return tilted_bundle_ray_maps(
         SPECIMEN_Z_M,
         CAMERA_Z_M,
