@@ -39,6 +39,7 @@ from temgym_core.axial_map import (
     aperture_pupil_and_specimen_map,
     aperture_source_quadrature,
     deflector_fields_T,
+    em_step_budget,
     fast_gaussian_splat,
     first_degree_indices,
     jet_basis,
@@ -103,7 +104,50 @@ def unpack_52_params(u52: jnp.ndarray):
     return lz, lhw, lgain, lhyst, dz, dgain, drot, c2_z
 
 
-def upper_one(u52, exc9, defl5, signs9, *, order: int = 3, steps_per_piece: int = 6):
+# Of the 52 parameters, each column half only sees its own lenses and deflectors (see unpack_52_params):
+# upper = lenses 0-5, deflectors 0-2 and the C2 aperture plane; lower = lenses 2-8 and deflectors 3-4.
+UPPER_ACTIVE_PARAMS = np.r_[0:6, 9:15, 18:24, 27:33, 36:39, 41:44, 46:49, 51]
+LOWER_ACTIVE_PARAMS = np.r_[2:9, 11:18, 20:27, 29:36, 39:41, 44:46, 49:51]
+ALL_PARAMS = np.arange(52)
+
+
+def scatter_param_columns(jac_active, active, n_params: int = 52):
+    """Place Jacobian columns taken w.r.t. ``u52[active]`` back into zero-filled 52-parameter columns."""
+    return jax.tree.map(
+        lambda a: jnp.zeros(a.shape[:-1] + (n_params,), dtype=a.dtype).at[..., active].set(a), jac_active
+    )
+
+
+def step_budgets(u52, excs, defls, signs, *, steps_per_piece: int = 6, drift_unenergised: bool = True):
+    """Integrator steps needed by the worst setting of a batch, per column section.
+
+    Returns static Python ints ``(source -> C2 aperture, source -> specimen, specimen -> camera)`` to
+    pass as ``n_steps_aperture`` / ``n_steps_specimen`` (:func:`upper_one`) and ``n_steps``
+    (:func:`lower_one`). ``drift_unenergised=True`` is safe here because every one of the 52 parameters
+    enters a lens field multiplied by its excitation, so an un-energised lens has zero field tangents too.
+    """
+
+    def one(exc9, defl5, signs9):
+        lz, lhw, lgain, lhyst, dz, dgain, drot, c2_z = unpack_52_params(u52)
+        lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
+        dbxy = deflector_fields_T(defl5, dgain, drot)
+        kw = dict(steps_per_piece=steps_per_piece, drift_unenergised=drift_unenergised)
+        upper = (lz[:6], lhw[:6], lpeak[:6], dz[:3], dbxy[:3])
+        return jnp.stack(
+            [
+                em_step_budget(0.0, c2_z, *upper, e_steps=PUBLIC_E_STEPS, **kw),
+                em_step_budget(0.0, SPECIMEN_Z_M, *upper, e_steps=PUBLIC_E_STEPS, **kw),
+                em_step_budget(
+                    SPECIMEN_Z_M, CAMERA_Z_M, lz[2:], lhw[2:], lpeak[2:], dz[3:], dbxy[3:],
+                    include_electrostatic=False, **kw,
+                ),
+            ]
+        )
+
+    return tuple(int(v) for v in np.max(np.asarray(jax.vmap(one)(excs, defls, signs)), axis=0))
+
+
+def upper_one(u52, exc9, defl5, signs9, *, order: int = 3, steps_per_piece: int = 6, **map_kwargs):
     lz, lhw, lgain, lhyst, dz, dgain, drot, c2_z = unpack_52_params(u52)
     lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
     dbxy = deflector_fields_T(defl5, dgain, drot)
@@ -122,10 +166,11 @@ def upper_one(u52, exc9, defl5, signs9, *, order: int = 3, steps_per_piece: int 
         voltage_V=VOLTAGE_V,
         order_upper=order,
         steps_per_piece=steps_per_piece,
+        **map_kwargs,
     )
 
 
-def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_piece: int = 6):
+def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_piece: int = 6, **map_kwargs):
     lz, lhw, lgain, lhyst, dz, dgain, drot, _ = unpack_52_params(u52)
     lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
     dbxy = deflector_fields_T(defl5, dgain, drot)
@@ -147,6 +192,7 @@ def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_pi
         voltage_V=VOLTAGE_V,
         order=order,
         steps_per_piece=steps_per_piece,
+        **map_kwargs,
     )
 
 
@@ -207,6 +253,51 @@ def render_titan_example_shot(
     return fast_gaussian_splat(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=4)
 
 
+def make_stage1_functions(u52, *, upper_kw=None, lower_kw=None, upper_active=ALL_PARAMS, lower_active=ALL_PARAMS):
+    """Jitted batch functions ``(upper, upper_jac, lower, lower_jac)`` for the two column halves.
+
+    ``upper_kw`` / ``lower_kw`` are forwarded to the ray-map calls (step budgets); ``*_active`` select
+    the ``u52`` entries each half is differentiated against, the other Jacobian columns being zero.
+    """
+    upper_kw, lower_kw = upper_kw or {}, lower_kw or {}
+    upper_batch = jax.jit(
+        jax.vmap(partial(upper_one, order=3, steps_per_piece=6, **upper_kw), in_axes=(None, 0, 0, 0))
+    )
+    upper_jac_batch = jax.jit(
+        jax.vmap(
+            lambda e, d, s: scatter_param_columns(
+                jax.jacfwd(
+                    lambda ua: upper_one(
+                        u52.at[upper_active].set(ua), e, d, s, order=3, steps_per_piece=6, **upper_kw
+                    )
+                )(u52[upper_active]),
+                upper_active,
+            ),
+            in_axes=(0, 0, 0),
+        )
+    )
+    lower_batch = jax.jit(
+        jax.vmap(partial(lower_one, order=3, steps_per_piece=6, **lower_kw), in_axes=(None, 0, 0, 0, 0))
+    )
+    lower_jac_batch = jax.jit(
+        jax.vmap(
+            lambda e, d, s, y0, jy0: (
+                lambda j_uy: scatter_param_columns(j_uy[0], lower_active)
+                + jnp.einsum("bmjy,yk->bmjk", j_uy[1], jy0)
+            )(
+                jax.jacfwd(
+                    lambda ua, y_in: lower_one(
+                        u52.at[lower_active].set(ua), e, d, s, y_in, order=3, steps_per_piece=6, **lower_kw
+                    ),
+                    argnums=(0, 1),
+                )(u52[lower_active], y0)
+            ),
+            in_axes=(0, 0, 0, 0, 0),
+        )
+    )
+    return upper_batch, upper_jac_batch, lower_batch, lower_jac_batch
+
+
 def _time_fn(fn, *args, repeats: int = 5):
     t0 = time.perf_counter()
     out = jax.block_until_ready(fn(*args))
@@ -224,6 +315,11 @@ def main():
     parser.add_argument("--batch", type=int, default=32, help="Number of microscope settings per batch.")
     parser.add_argument("--ap-points", type=int, default=95, help="C2 aperture quadrature grid points per axis.")
     parser.add_argument("--crop-px", type=int, default=64, help="Detector ROI side in pixels.")
+    parser.add_argument(
+        "--legacy",
+        action="store_true",
+        help="Default integration mesh (no step budget) and all 52 tangents in both column halves.",
+    )
     args = parser.parse_args()
 
     n_batch = args.batch
@@ -241,12 +337,21 @@ def main():
     defls_j = jnp.asarray(rng.uniform(-0.2, 0.2, size=(n_batch, 5, 2)))
     signs_j = jnp.ones((n_batch, 9), dtype=jnp.float64)
 
-    upper_batch = jax.jit(jax.vmap(partial(upper_one, order=3, steps_per_piece=6), in_axes=(None, 0, 0, 0)))
-    upper_jac_batch = jax.jit(
-        jax.vmap(
-            lambda e, d, s: jax.jacfwd(lambda u: upper_one(u, e, d, s, order=3, steps_per_piece=6))(u52),
-            in_axes=(0, 0, 0),
+    if args.legacy:
+        upper_kw, lower_kw = {}, {}
+        upper_active = lower_active = ALL_PARAMS
+    else:
+        n_ap, n_sp, n_cam = step_budgets(u52, excs_j, defls_j, signs_j)
+        upper_kw = dict(n_steps_aperture=n_ap, n_steps_specimen=n_sp, drift_unenergised=True)
+        lower_kw = dict(n_steps=n_cam, drift_unenergised=True)
+        upper_active, lower_active = UPPER_ACTIVE_PARAMS, LOWER_ACTIVE_PARAMS
+        print(
+            f"Step budgets: source->aperture {n_ap}, source->specimen {n_sp}, specimen->camera {n_cam} | "
+            f"active tangents: upper {len(upper_active)}/52, lower {len(lower_active)}/52 (+4 y_spec0)"
         )
+
+    upper_batch, upper_jac_batch, lower_batch, lower_jac_batch = make_stage1_functions(
+        u52, upper_kw=upper_kw, lower_kw=lower_kw, upper_active=upper_active, lower_active=lower_active
     )
 
     (_, m_ap_b, c_sp_b, m_sp_b), tc_uf, tw_uf = _time_fn(upper_batch, u52, excs_j, defls_j, signs_j)
@@ -262,16 +367,6 @@ def main():
     )
 
     y_spec0_b = c_sp_b[:, 0, :]
-    lower_batch = jax.jit(jax.vmap(partial(lower_one, order=3, steps_per_piece=6), in_axes=(None, 0, 0, 0, 0)))
-    lower_jac_batch = jax.jit(
-        jax.vmap(
-            lambda e, d, s, y0, jy0: (
-                lambda j_uy: j_uy[0] + jnp.einsum("bmjy,yk->bmjk", j_uy[1], jy0)
-            )(jax.jacfwd(lambda u, y_in: lower_one(u, e, d, s, y_in, order=3, steps_per_piece=6), argnums=(0, 1))(u52, y0)),
-            in_axes=(0, 0, 0, 0, 0),
-        )
-    )
-
     c_cams_b, tc_lf, tw_lf = _time_fn(lower_batch, u52, excs_j, defls_j, signs_j, y_spec0_b)
     print(
         f"[Stage 1B Lower 5-Bragg]    compile={tc_lf:6.2f}s | warm={tw_lf*1e3:7.2f} ms "
@@ -303,7 +398,12 @@ def main():
                 crop_px=args.crop_px, method=_m,
             )
 
-        render_batch_jit = jax.jit(jax.vmap(render_one))
+        if args.legacy:
+            render_batch_jit = jax.jit(jax.vmap(render_one))
+        else:
+            # One frame per loop iteration: XLA's code for a single frame is ~2.5x faster per frame
+            # than the vmap-batched render (measured on a GH200), and the frames are independent.
+            render_batch_jit = jax.jit(lambda *batch: jax.lax.map(lambda frame: render_one(*frame), batch))
         render_jvp18_jit = jax.jit(
             lambda ma, jma, cs, jcs, ms, jms, cc, jcc: jax.vmap(
                 lambda k: jax.jvp(
