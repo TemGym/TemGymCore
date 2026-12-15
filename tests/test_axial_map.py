@@ -7,6 +7,7 @@ import math
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from temgym_core.axial_map import (
     aperture_pupil_and_specimen_map,
@@ -178,6 +179,70 @@ def test_step_budget_reproduces_default_mesh_without_wasted_steps():
     j_scale = np.max(np.abs(j_reference), axis=(0, 1), keepdims=True)
     for kwargs in (dict(n_steps=budget), dict(n_steps=budget_drift, drift_unenergised=True)):
         assert np.max(np.abs(jac(**kwargs) - j_reference) / j_scale) < 1e-9
+
+
+def _upper_column_outputs(**kwargs):
+    """Source -> aperture -> specimen through a synthetic gun and accelerator, flattened to one vector."""
+    lz = jnp.array([0.50, 0.62, 0.74, 0.90])
+    lhw = jnp.array([8e-3, 8e-3, 6e-3, 2e-3])
+    lpeak = jnp.array([0.30, 0.09, 0.06, 0.0])
+    dz = jnp.array([0.34, 0.82])
+    dbxy = deflector_fields_T(jnp.array([[0.25, -0.15], [0.1, 0.2]]), jnp.full(2, 1e-4), jnp.zeros(2))
+
+    def outputs(theta):
+        lw, m_ap, c_sp, m_sp = aperture_pupil_and_specimen_map(
+            0.0,
+            0.65 + 2e-3 * theta[1],
+            0.90,
+            30e-6,
+            lz + 2e-3 * theta[0],
+            lhw,
+            lpeak,
+            dz,
+            dbxy,
+            e_steps=SYNTHETIC_E_STEPS,
+            phi0_V=4000.0,
+            voltage_V=200e3,
+            order_upper=2,
+            steps_per_piece=6,
+            **kwargs,
+        )
+        return jnp.concatenate([jnp.array([lw]), m_ap.ravel(), c_sp.ravel(), m_sp.ravel()])
+
+    return outputs, (lz, lhw, lpeak, dz, dbxy)
+
+
+def test_step_budget_with_electrostatic_section():
+    """Step budgets on the gun + accelerator section reproduce the default mesh."""
+    outputs, column = _upper_column_outputs()
+    budget_kw = dict(e_steps=SYNTHETIC_E_STEPS, steps_per_piece=6)
+    n_aperture = int(em_step_budget(0.0, 0.65, *column, **budget_kw))
+    n_specimen = int(em_step_budget(0.0, 0.90, *column, **budget_kw))
+    n_knots = 2 * 4 + 7 * 4 + 5 * 2 + 5 * 4
+    assert 0 < n_aperture < n_specimen < 6 * (n_knots + 1)
+
+    theta0 = jnp.zeros(2)
+    reference = np.asarray(jax.jit(outputs)(theta0))
+    budgeted, _ = _upper_column_outputs(n_steps_aperture=n_aperture, n_steps_specimen=n_specimen)
+    np.testing.assert_allclose(np.asarray(jax.jit(budgeted)(theta0)), reference, rtol=1e-9, atol=1e-18)
+
+
+@pytest.mark.gpu
+def test_gpu_struct_of_arrays_step_matches_array_of_structs(monkeypatch):
+    """On a GPU ``em_multi_ray_map`` carries the ray state as separate arrays; same numbers either way."""
+    if jax.default_backend() == "cpu":
+        pytest.skip("requires a GPU backend (JAX_PLATFORMS=cuda)")
+    theta0 = jnp.array([0.2, -0.25])
+
+    def values_and_jacobian():
+        outputs, _ = _upper_column_outputs()
+        return np.asarray(jax.jit(outputs)(theta0)), np.asarray(jax.jit(jax.jacfwd(outputs))(theta0))
+
+    v_soa, j_soa = values_and_jacobian()
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")  # selects the array-of-structs carry
+    v_aos, j_aos = values_and_jacobian()
+    np.testing.assert_allclose(v_soa, v_aos, rtol=1e-9, atol=1e-18)
+    np.testing.assert_allclose(j_soa, j_aos, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_aos)))
 
 
 def test_fast_gaussian_splat_matches_gaussian_intensity_image():

@@ -567,7 +567,8 @@ def em_multi_ray_map(
         Only with ``n_steps``. Also treat lenses with ``lens_peak_T == 0`` and deflectors with zero
         field as absent when deciding which pieces are field-free. Their fields are exactly zero, but
         a derivative with respect to the peak field of such an element is then integrated on the
-        single-step drift mesh, so leave this off when differentiating through an excitation at zero.
+        single-step drift mesh and can be wrong at the percent level, so leave this off when
+        differentiating through an excitation at zero.
     """
     require_x64("em_multi_ray_map")
     dirs, pinvs, _, _ = jet_basis(order=order)
