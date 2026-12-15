@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the
+  integrator loop, which roughly halves the number of kernels per step. Results are unchanged; the
+  first call compiles more slowly. On CPU the previous layout is kept.
+
 ## [0.2.0rc1] - 2026-12-09
 
 ### Added

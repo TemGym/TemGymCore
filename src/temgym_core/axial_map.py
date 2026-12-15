@@ -241,10 +241,14 @@ def _dp5_mag_step(q, h, stage_coeffs, eta_tm: float):
     return q + h * sum(b * k for b, k in zip(DP5_B, ks) if b != 0.0)
 
 
-def _slope_rate_em(state4, coeffs):
-    """Relativistic electrostatic + magnetic kinetic-slope ray ODE RHS."""
+def _slope_rate_em_soa(x, y, xp, yp, coeffs):
+    """Relativistic electrostatic + magnetic kinetic-slope ray ODE RHS on separate component arrays.
+
+    Taking and returning ``(x, y, x', y')`` as four same-shaped arrays (rather than one array with a
+    trailing axis of 4) keeps every operation elementwise, so XLA fuses a Runge-Kutta stage into a
+    few multi-output kernels instead of one ``concatenate`` kernel per Taylor term.
+    """
     b0, b1, b2, b3, fx, fy, u0, u1, u2, u3, u4 = [coeffs[i] for i in range(11)]
-    x, y, xp, yp = state4[..., 0], state4[..., 1], state4[..., 2], state4[..., 3]
     r2_raw = x * x + y * y
     # Smooth C^inf off-bore saturation: exact to <1e-12 inside r <= 6 mm, prevents overflow on wide Bragg cones.
     r2 = r2_raw / (1.0 + (r2_raw / 1e-3) ** 4)
@@ -268,7 +272,14 @@ def _slope_rate_em(state4, coeffs):
     cm = ETA_EM * rho / jnp.sqrt(ph)
     xpp = ce * (px_e - xp_s * pz_e) + cm * ((1.0 + xp_s * xp_s) * by - yp_s * bz - xp_s * yp_s * bx)
     ypp = ce * (py_e - yp_s * pz_e) + cm * (-(1.0 + yp_s * yp_s) * bx + xp_s * bz + xp_s * yp_s * by)
-    return jnp.stack((xp_s, yp_s, xpp, ypp), axis=-1)
+    return xp_s, yp_s, xpp, ypp
+
+
+def _slope_rate_em(state4, coeffs):
+    """Array-of-structs form of :func:`_slope_rate_em_soa` (``state4[..., 4]`` in, ``[..., 4]`` out)."""
+    return jnp.stack(
+        _slope_rate_em_soa(state4[..., 0], state4[..., 1], state4[..., 2], state4[..., 3], coeffs), axis=-1
+    )
 
 
 def _dp5_em_step(q, h, stage_coeffs):
@@ -279,6 +290,17 @@ def _dp5_em_step(q, h, stage_coeffs):
             qs = qs + (h * a_ij) * ks[j]
         ks.append(_slope_rate_em(qs, stage_coeffs[s_idx]))
     return q + h * sum(b * k for b, k in zip(DP5_B, ks) if b != 0.0)
+
+
+def _dp5_em_step_soa(q, h, stage_coeffs):
+    """One Dormand-Prince step on a 4-tuple of component arrays; same arithmetic as :func:`_dp5_em_step`."""
+    ks = []
+    for s_idx in range(6):
+        qs = list(q)
+        for j, a_ij in enumerate(DP5_A[s_idx]):
+            qs = [qc + (h * a_ij) * kc for qc, kc in zip(qs, ks[j])]
+        ks.append(_slope_rate_em_soa(*qs, stage_coeffs[s_idx]))
+    return tuple(q[c] + h * sum(b * k[c] for b, k in zip(DP5_B, ks) if b != 0.0) for c in range(4))
 
 
 def section_ray_map(
@@ -463,12 +485,26 @@ def em_multi_ray_map(
     h_flat = jnp.repeat(p_h, steps_per_piece)
     act_flat = jnp.repeat(active, steps_per_piece, axis=0)
 
-    d_init = (
-        jnp.zeros((n_bundles, n_dirs, order, 4), dtype=jnp.float64)
-        .at[:, :, 0, :]
-        .set(jnp.asarray(dirs)[None, :, :] * scales[None, None, :])
-    )
-    y0 = (y0_arr, d_init)
+    # On GPU the scan carry is struct-of-arrays (4 chief components (B,), 4 x order Taylor terms
+    # (B, n_dirs)): XLA then fuses a step into about half as many kernels. On CPU the same layout makes
+    # XLA's fusion and simplifier passes blow up at compile time, so the array-of-structs carry is kept.
+    soa = jax.default_backend() != "cpu"
+    dirs_j = jnp.asarray(dirs)
+    if soa:
+        zeros = jnp.zeros((n_bundles, n_dirs), dtype=jnp.float64)
+        p_init = tuple(y0_arr[:, c] for c in range(4))
+        d_init = tuple(
+            tuple(zeros + dirs_j[None, :, c] * scales[c] if k == 0 else zeros for k in range(order))
+            for c in range(4)
+        )
+        y0 = (p_init, d_init)
+    else:
+        d_init = (
+            jnp.zeros((n_bundles, n_dirs, order, 4), dtype=jnp.float64)
+            .at[:, :, 0, :]
+            .set(dirs_j[None, :, :] * scales[None, None, :])
+        )
+        y0 = (y0_arr, d_init)
 
     def step_fn(carry, xs):
         p0, d0 = carry
@@ -492,6 +528,15 @@ def em_multi_ray_map(
                 deflector_fringe_m=deflector_fringe_m,
             )
         )(zs)
+        if soa:
+            p_b = tuple(jnp.broadcast_to(pc[:, None], (n_bundles, n_dirs)) for pc in p0)
+            vals, d_outs = jet(
+                lambda x, y, xp, yp: _dp5_em_step_soa((x, y, xp, yp), h, sc),
+                p_b,
+                tuple(tuple(dc) for dc in d0),
+                factorial_scaled=False,
+            )
+            return (tuple(v[:, 0] for v in vals), tuple(tuple(dc) for dc in d_outs)), None
         p_b = jnp.broadcast_to(p0[:, None, :], (n_bundles, n_dirs, 4)).reshape(n_bundles * n_dirs, 4)
         d_flat = d0.reshape(n_bundles * n_dirs, order, 4)
         vals, d_outs = jet(
@@ -505,6 +550,9 @@ def em_multi_ray_map(
         return (p_next, d_next), None
 
     (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (z0_flat, h_flat, act_flat))
+    if soa:
+        prim_end = jnp.stack(prim_end, axis=-1)
+        ders_end = jnp.stack([jnp.stack(dc, axis=-1) for dc in ders_end], axis=-1)
     return jnp.concatenate(
         [prim_end[:, None, :]]
         + [jnp.einsum("md,bdj->bmj", jnp.asarray(pinvs[n - 1]), ders_end[:, :, n - 1, :]) for n in range(1, order + 1)],
