@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `temgym_core.axial_map`: `em_multi_ray_map` and `tilted_bundle_ray_maps` take `n_steps`, a static
+  number of integrator steps spent only where the mesh needs them (none on the zero-length pieces
+  left by clipped knots, one on field-free pieces), and `drift_unenergised`, which also treats
+  un-energised lenses and deflectors as field-free. `aperture_pupil_and_specimen_map` takes
+  `n_steps_aperture` and `n_steps_specimen`. `em_step_budget` returns the step count that
+  reproduces the default mesh without its wasted steps. Without these arguments nothing changes.
+
 ### Changed
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the
   integrator loop, which roughly halves the number of kernels per step. Results are unchanged; the

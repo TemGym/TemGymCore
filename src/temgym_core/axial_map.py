@@ -418,6 +418,111 @@ def section_ray_map(
     )
 
 
+def _em_knot_ends(
+    z_start, z_end, lens_z_m, lens_hw_m, defl_z_m, e_steps, include_electrostatic: bool, tail_cutoff: float
+):
+    """Sorted piece boundaries ``ends`` (``n_pieces + 1``) of the graded integration mesh on ``[z_start, z_end]``."""
+    cutoffs = jnp.concatenate((lens_z_m - tail_cutoff * lens_hw_m, lens_z_m + tail_cutoff * lens_hw_m))
+    lens_offsets = jnp.array([-5.0, -2.0, -0.7, 0.0, 0.7, 2.0, 5.0])
+    lens_knots = (lens_z_m[:, None] + lens_offsets[None, :] * lens_hw_m[:, None]).ravel()
+    knot_parts = [cutoffs, lens_knots]
+
+    if defl_z_m.shape[0] > 0:
+        defl_offsets = jnp.array([-0.011, -0.004, 0.0, 0.004, 0.011])
+        knot_parts.append((defl_z_m[:, None] + defl_offsets[None, :]).ravel())
+
+    if include_electrostatic and e_steps is not None:
+        e_arr = jnp.asarray(e_steps, dtype=jnp.float64)
+        e_offsets = jnp.array([-6.0, -1.8, 0.0, 1.8, 6.0])
+        knot_parts.append((e_arr[:, 0:1] + e_offsets[None, :] * e_arr[:, 1:2]).ravel())
+
+    knots = jnp.sort(jnp.clip(jnp.concatenate(knot_parts), z_start, z_end))
+    return jnp.concatenate(
+        (jnp.asarray(z_start, dtype=jnp.float64)[None], knots, jnp.asarray(z_end, dtype=jnp.float64)[None])
+    )
+
+
+def _em_piece_steps(
+    ends,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    e_steps,
+    include_electrostatic: bool,
+    steps_per_piece: int,
+    tail_cutoff: float,
+    deflector_length_m: float,
+    deflector_fringe_m: float,
+    drift_unenergised: bool,
+):
+    """Integer steps each mesh piece needs: 0 if zero-length, 1 if exactly field-free, else ``steps_per_piece``.
+
+    A field-free piece is a straight line in kinetic-slope coordinates, which one Runge-Kutta step
+    integrates exactly. "Field-free" uses the same hard windows as :func:`axial_em_coeffs` (lens
+    ``tail_cutoff``, deflector ``+- 8`` fringes, electrostatic ``+- k`` widths), tested on the whole piece.
+    """
+    lo, hi = ends[:-1, None], ends[1:, None]
+
+    def overlaps(win_lo, win_hi):
+        return (lo < win_hi[None, :]) & (hi > win_lo[None, :])
+
+    lens_on = overlaps(lens_z_m - tail_cutoff * lens_hw_m, lens_z_m + tail_cutoff * lens_hw_m)
+    if drift_unenergised:
+        lens_on = lens_on & (lens_peak_T != 0.0)[None, :]
+    has_field = jnp.any(lens_on, axis=1)
+    if defl_z_m.shape[0] > 0:
+        reach = deflector_length_m / 2.0 + 8.0 * deflector_fringe_m
+        defl_on = overlaps(defl_z_m - reach, defl_z_m + reach)
+        if drift_unenergised:
+            defl_on = defl_on & jnp.any(defl_bxy_T != 0.0, axis=1)[None, :]
+        has_field = has_field | jnp.any(defl_on, axis=1)
+    if include_electrostatic and e_steps is not None:
+        e_arr = jnp.asarray(e_steps, dtype=jnp.float64)
+        reach = e_arr[:, 3] * e_arr[:, 1]
+        has_field = has_field | jnp.any(overlaps(e_arr[:, 0] - reach, e_arr[:, 0] + reach), axis=1)
+    return jnp.where(ends[1:] > ends[:-1], jnp.where(has_field, steps_per_piece, 1), 0).astype(jnp.int32)
+
+
+def em_step_budget(
+    z_start,
+    z_end,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    *,
+    e_steps: jnp.ndarray | None = None,
+    steps_per_piece: int = 8,
+    include_electrostatic: bool = True,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+    drift_unenergised: bool = False,
+):
+    """Number of integrator steps :func:`em_multi_ray_map` needs on ``[z_start, z_end]`` with no wasted steps.
+
+    Passing this value (or the maximum over a batch of settings) as ``n_steps`` reproduces the default
+    mesh exactly, minus its zero-length pieces and with field-free pieces taken in a single step.
+    Returns a scalar integer array, so it can be ``vmap``-ed over settings; convert with ``int(...)``
+    outside ``jit`` because ``n_steps`` sets a static loop length.
+    """
+    lens_z_m = jnp.asarray(lens_z_m, dtype=jnp.float64)
+    lens_hw_m = jnp.asarray(lens_hw_m, dtype=jnp.float64)
+    lens_peak_T = jnp.asarray(lens_peak_T, dtype=jnp.float64)
+    defl_z_m = jnp.asarray(defl_z_m, dtype=jnp.float64)
+    defl_bxy_T = jnp.asarray(defl_bxy_T, dtype=jnp.float64)
+    ends = _em_knot_ends(z_start, z_end, lens_z_m, lens_hw_m, defl_z_m, e_steps, include_electrostatic, tail_cutoff)
+    return jnp.sum(
+        _em_piece_steps(
+            ends, lens_z_m, lens_hw_m, lens_peak_T, defl_z_m, defl_bxy_T, e_steps, include_electrostatic,
+            steps_per_piece, tail_cutoff, deflector_length_m, deflector_fringe_m, drift_unenergised,
+        )
+    )
+
+
 def em_multi_ray_map(
     z_start,
     z_end,
@@ -439,12 +544,30 @@ def em_multi_ray_map(
     tail_cutoff: float = 20.0,
     deflector_length_m: float = 0.010,
     deflector_fringe_m: float = 0.002,
+    n_steps: int | None = None,
+    drift_unenergised: bool = False,
 ) -> jnp.ndarray:
     """Expand ``B`` chief rays ``y0_chiefs`` (shape ``(B, 4)``) across ``[z_start, z_end]`` simultaneously.
 
     All ``B`` bundles and ``n_dirs`` Taylor-jet directions share one axial field evaluation per
     Dormand-Prince RK5 stage. Returns polynomial coefficient tensor of shape ``(B, N_terms, 4)`` in
     kinetic-slope coordinates ``(x, y, dx/dz, dy/dz)``.
+
+    Parameters
+    ----------
+    n_steps : int, optional
+        Static total number of integrator steps. ``None`` (default) takes ``steps_per_piece`` steps on
+        every mesh piece, including the zero-length pieces left by knots clipped to the interval. With
+        a value, steps go only where they are needed: none on zero-length pieces, one on field-free
+        pieces, ``steps_per_piece`` elsewhere. If ``n_steps`` equals :func:`em_step_budget` the default
+        mesh is reproduced without the wasted steps. Other values scale the number of steps per piece
+        proportionally (rounded to whole steps, so steps still end on the mesh knots): more steps
+        than the budget refine the mesh, fewer coarsen it. The interval is always covered in full.
+    drift_unenergised : bool
+        Only with ``n_steps``. Also treat lenses with ``lens_peak_T == 0`` and deflectors with zero
+        field as absent when deciding which pieces are field-free. Their fields are exactly zero, but
+        a derivative with respect to the peak field of such an element is then integrated on the
+        single-step drift mesh, so leave this off when differentiating through an excitation at zero.
     """
     require_x64("em_multi_ray_map")
     dirs, pinvs, _, _ = jet_basis(order=order)
@@ -459,31 +582,39 @@ def em_multi_ray_map(
     defl_z_m = jnp.asarray(defl_z_m, dtype=jnp.float64)
     defl_bxy_T = jnp.asarray(defl_bxy_T, dtype=jnp.float64)
 
-    cutoffs = jnp.concatenate((lens_z_m - tail_cutoff * lens_hw_m, lens_z_m + tail_cutoff * lens_hw_m))
-    lens_offsets = jnp.array([-5.0, -2.0, -0.7, 0.0, 0.7, 2.0, 5.0])
-    lens_knots = (lens_z_m[:, None] + lens_offsets[None, :] * lens_hw_m[:, None]).ravel()
-    knot_parts = [cutoffs, lens_knots]
-
-    if defl_z_m.shape[0] > 0:
-        defl_offsets = jnp.array([-0.011, -0.004, 0.0, 0.004, 0.011])
-        knot_parts.append((defl_z_m[:, None] + defl_offsets[None, :]).ravel())
-
-    if include_electrostatic and e_steps is not None:
-        e_arr = jnp.asarray(e_steps, dtype=jnp.float64)
-        e_offsets = jnp.array([-6.0, -1.8, 0.0, 1.8, 6.0])
-        knot_parts.append((e_arr[:, 0:1] + e_offsets[None, :] * e_arr[:, 1:2]).ravel())
-
-    knots = jnp.sort(jnp.clip(jnp.concatenate(knot_parts), z_start, z_end))
-    ends = jnp.concatenate(
-        (jnp.asarray(z_start, dtype=jnp.float64)[None], knots, jnp.asarray(z_end, dtype=jnp.float64)[None])
-    )
-    mid = 0.5 * (ends[:-1] + ends[1:])
-    active = jnp.abs(mid[:, None] - lens_z_m[None, :]) < tail_cutoff * lens_hw_m[None, :]
-
-    p_h = (ends[1:] - ends[:-1]) / steps_per_piece
-    z0_flat = (ends[:-1, None] + jnp.arange(steps_per_piece)[None, :] * p_h[:, None]).ravel()
-    h_flat = jnp.repeat(p_h, steps_per_piece)
-    act_flat = jnp.repeat(active, steps_per_piece, axis=0)
+    ends = _em_knot_ends(z_start, z_end, lens_z_m, lens_hw_m, defl_z_m, e_steps, include_electrostatic, tail_cutoff)
+    if n_steps is None:
+        mid = 0.5 * (ends[:-1] + ends[1:])
+        active = jnp.abs(mid[:, None] - lens_z_m[None, :]) < tail_cutoff * lens_hw_m[None, :]
+        p_h = (ends[1:] - ends[:-1]) / steps_per_piece
+        z0_flat = (ends[:-1, None] + jnp.arange(steps_per_piece)[None, :] * p_h[:, None]).ravel()
+        h_flat = jnp.repeat(p_h, steps_per_piece)
+        act_flat = jnp.repeat(active, steps_per_piece, axis=0)
+    else:
+        # Spend a static budget of n_steps where the mesh needs them. Each piece gets a whole number of
+        # equal steps (cumulative rounding of its share of the budget, in integer arithmetic), so steps
+        # always end on the knots: lens cut-offs switch the field off discontinuously in its higher
+        # axial derivatives, and a step straddling one costs orders of magnitude in accuracy.
+        want = _em_piece_steps(
+            ends, lens_z_m, lens_hw_m, lens_peak_T, defl_z_m, defl_bxy_T, e_steps, include_electrostatic,
+            steps_per_piece, tail_cutoff, deflector_length_m, deflector_fringe_m, drift_unenergised,
+        )
+        n_total = int(n_steps)
+        cum_want = jnp.concatenate((jnp.zeros(1, dtype=jnp.int64), jnp.cumsum(want.astype(jnp.int64))))
+        total = cum_want[-1]
+        cum = (cum_want * n_total + total // 2) // jnp.maximum(total, 1)
+        s_idx = jnp.arange(n_total + 1, dtype=jnp.int64)
+        piece = jnp.clip(jnp.searchsorted(cum, s_idx, side="right") - 1, 0, want.shape[0] - 1)
+        in_piece = jnp.maximum(cum[piece + 1] - cum[piece], 1)
+        frac = jnp.clip((s_idx - cum[piece]).astype(jnp.float64) / in_piece.astype(jnp.float64), 0.0, 1.0)
+        # Skipped pieces are absorbed by their neighbours. Pinning both end nodes to the interval ends
+        # matters for derivatives: a clipped knot has the same value as the interval end it was clipped
+        # to but not the same tangent with respect to the element positions.
+        nodes = (ends[piece] + frac * (ends[piece + 1] - ends[piece])).at[0].set(ends[0]).at[-1].set(ends[-1])
+        z0_flat = nodes[:-1]
+        h_flat = nodes[1:] - nodes[:-1]
+        mid = 0.5 * (nodes[:-1] + nodes[1:])
+        act_flat = jnp.abs(mid[:, None] - lens_z_m[None, :]) < tail_cutoff * lens_hw_m[None, :]
 
     # On GPU the scan carry is struct-of-arrays (4 chief components (B,), 4 x order Taylor terms
     # (B, n_dirs)): XLA then fuses a step into about half as many kernels. On CPU the same layout makes
@@ -578,8 +709,15 @@ def aperture_pupil_and_specimen_map(
     source_half_angle: float = 2e-3,
     order_upper: int = 3,
     steps_per_piece: int = 8,
+    n_steps_aperture: int | None = None,
+    n_steps_specimen: int | None = None,
+    drift_unenergised: bool = False,
 ):
-    """Expand source -> limiting aperture -> specimen and return ``(log_omega, m_ap, c_sp, m_sp)``."""
+    """Expand source -> limiting aperture -> specimen and return ``(log_omega, m_ap, c_sp, m_sp)``.
+
+    ``n_steps_aperture`` / ``n_steps_specimen`` and ``drift_unenergised`` are forwarded as ``n_steps`` /
+    ``drift_unenergised`` to the source -> aperture and source -> specimen :func:`em_multi_ray_map` calls.
+    """
     ap_scales = jnp.array([source_half_width, source_half_width, 1e-4, 1e-4], dtype=jnp.float64)
     c_ap = em_multi_ray_map(
         z_source,
@@ -598,6 +736,8 @@ def aperture_pupil_and_specimen_map(
         order=1,
         steps_per_piece=steps_per_piece,
         include_electrostatic=e_steps is not None,
+        n_steps=n_steps_aperture,
+        drift_unenergised=drift_unenergised,
     )[0]
     fidx1 = jnp.asarray(first_degree_indices(1))
     ref_ap = c_ap[0]
@@ -626,6 +766,8 @@ def aperture_pupil_and_specimen_map(
         order=order_upper,
         steps_per_piece=steps_per_piece,
         include_electrostatic=e_steps is not None,
+        n_steps=n_steps_specimen,
+        drift_unenergised=drift_unenergised,
     )[0]
     fidx_u = jnp.asarray(first_degree_indices(order_upper))
     m_sp = c_sp[fidx_u].T / sp_scales[None, :]
@@ -651,6 +793,8 @@ def tilted_bundle_ray_maps(
     tail_cutoff: float = 20.0,
     deflector_length_m: float = 0.010,
     deflector_fringe_m: float = 0.002,
+    n_steps: int | None = None,
+    drift_unenergised: bool = False,
 ) -> jnp.ndarray:
     """Expand ``B`` local Taylor maps around ``y0_base`` tilted by arbitrary angular kicks ``slope_kicks_xy``.
 
@@ -662,6 +806,8 @@ def tilted_bundle_ray_maps(
         Angular kicks ``(dx/dz, dy/dz)`` added to ``y0_base`` for each bundle (e.g. ``(0, 0)``
         plus diffracted reflections from :class:`~temgym_core.components.BraggSample`). If ``None``,
         expands a single bundle at ``y0_base``.
+    n_steps, drift_unenergised
+        Forwarded to :func:`em_multi_ray_map`; see there and :func:`em_step_budget`.
     """
     base = jnp.asarray(y0_base, dtype=jnp.float64)
     if slope_kicks_xy is None:
@@ -689,6 +835,8 @@ def tilted_bundle_ray_maps(
         tail_cutoff=tail_cutoff,
         deflector_length_m=deflector_length_m,
         deflector_fringe_m=deflector_fringe_m,
+        n_steps=n_steps,
+        drift_unenergised=drift_unenergised,
     )
 
 
@@ -788,6 +936,7 @@ __all__ = [
     "axial_magnetic_coeffs",
     "deflector_fields_T",
     "em_multi_ray_map",
+    "em_step_budget",
     "eta_per_tesla_metre",
     "fast_gaussian_splat",
     "first_degree_indices",

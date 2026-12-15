@@ -12,6 +12,7 @@ from temgym_core.axial_map import (
     aperture_pupil_and_specimen_map,
     aperture_source_quadrature,
     deflector_fields_T,
+    em_step_budget,
     fast_gaussian_splat,
     periodic_grating_transmission_1d,
     section_ray_map,
@@ -130,6 +131,53 @@ def test_electrostatic_pupil_and_tilted_bundles_jacfwd_matches_finite_difference
         ]
     )
     np.testing.assert_allclose(j_ad, j_fd, rtol=1e-6, atol=1e-8)
+
+
+def test_step_budget_reproduces_default_mesh_without_wasted_steps():
+    """``n_steps=em_step_budget(...)`` drops zero-length pieces and single-steps drifts, result unchanged."""
+    lz = jnp.array([0.74, 0.90, 1.15, 1.28])
+    lhw = jnp.array([6e-3, 2e-3, 5e-3, 5e-3])
+    lpeak = jnp.array([0.06, 0.0, 0.0, 0.32])  # two un-energised lenses
+    dz = jnp.array([0.96])
+    dbxy = deflector_fields_T(jnp.array([[0.3, -0.2]]), jnp.full(1, 1e-4), jnp.zeros(1))
+    y0 = jnp.array([2e-6, -1e-6, 4e-5, -2e-5])
+    kicks = jnp.array([[0.0, 0.0], [8e-3, -3e-3]])
+    column = (0.90, 1.60, lz, lhw, lpeak, dz, dbxy)
+
+    def run(**kwargs):
+        return np.asarray(
+            jax.jit(lambda: tilted_bundle_ray_maps(*column, y0, kicks, order=2, steps_per_piece=6, **kwargs))()
+        )
+
+    n_default = 6 * (2 * 4 + 7 * 4 + 5 * 1 + 1)  # steps_per_piece x (knots + 1)
+    budget = int(em_step_budget(*column, steps_per_piece=6, include_electrostatic=False))
+    budget_drift = int(
+        em_step_budget(*column, steps_per_piece=6, include_electrostatic=False, drift_unenergised=True)
+    )
+    assert 0 < budget_drift < budget < n_default
+
+    reference = run()
+    scale = np.max(np.abs(reference), axis=(0, 1), keepdims=True)
+    for kwargs in (dict(n_steps=budget), dict(n_steps=budget_drift, drift_unenergised=True)):
+        assert np.max(np.abs(run(**kwargs) - reference) / scale) < 1e-11
+
+    # Twice the budget keeps every step on the knots and only refines: it agrees with the default mesh
+    # to integration accuracy, where a mesh straddling the lens cut-offs is off by ~1e-3.
+    assert np.max(np.abs(run(n_steps=2 * budget) - reference) / scale) < 1e-4
+
+    # Derivatives through the mesh: lens 1 sits exactly on z_start, so its clipped knots share the
+    # value of the interval start but move with the lens positions.
+    def jac(**kwargs):
+        def shifted(theta):
+            shifted_column = (0.90, 1.60, lz + 2e-3 * theta[0], lhw * (1.0 + 0.1 * theta[1]), lpeak, dz, dbxy)
+            return tilted_bundle_ray_maps(*shifted_column, y0, kicks, order=2, steps_per_piece=6, **kwargs)
+
+        return np.asarray(jax.jit(jax.jacfwd(shifted))(jnp.zeros(2)))
+
+    j_reference = jac()
+    j_scale = np.max(np.abs(j_reference), axis=(0, 1), keepdims=True)
+    for kwargs in (dict(n_steps=budget), dict(n_steps=budget_drift, drift_unenergised=True)):
+        assert np.max(np.abs(jac(**kwargs) - j_reference) / j_scale) < 1e-9
 
 
 def test_fast_gaussian_splat_matches_gaussian_intensity_image():
