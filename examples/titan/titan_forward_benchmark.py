@@ -1,0 +1,331 @@
+"""Standalone GPU/CPU profiler for the full 300 kV Titan (3217) forward model and 52-param Jacobians.
+
+Profiles the two stages of differentiable full-column image formation in :mod:`temgym_core.axial_map`
+without requiring external data or downloads:
+
+1. **Stage 1 (Column Polynomial Optics):**
+   - Upper column (``z = 0 -> 0.90 m``): einzel gun lens + 6-stage ``tanh`` electrostatic accelerator
+     (``4.5 kV -> 300 kV``) + C1/C2/C3/MC/Obj Glaser bells + gun/beam dipole deflectors + C2 aperture
+     chief-ray & log solid angle ``log_omega``.
+   - Lower column (``z = 0.90 -> 1.61 m``): simultaneous 5-bundle Au ``{200}`` Bragg ``order=3``
+     Taylor jets through Obj/DL/IL/P1/P2 + image dipole deflectors.
+   - Forward batch (32 settings) and full **52-parameter forward-mode Jacobian** (``jax.jacfwd``).
+
+2. **Stage 2 (Specimen Transmission & 64x64 Detector Splatting):**
+   - ``95x95`` C2-aperture disk x ``2x2`` Gauss-Hermite source quadrature (``28,340`` specimen cells
+     -> ``141,700`` Bragg-split Gaussian spots per shot) through periodic ``463 nm`` CrossGrating
+     ``erf``/Fourier cell overlap.
+   - Head-to-head comparison of ``method="stencil"`` (:func:`~temgym_core.axial_map.fast_gaussian_splat`
+     ``9x9`` local scatter-add) vs ``method="gemm"``
+     (:func:`~temgym_core.evaluate.gaussian_intensity_image` separable ``cuBLAS`` matrix multiply),
+     both forward and 18-tangent ``jax.jvp``.
+
+Usage::
+
+    python examples/titan/titan_forward_benchmark.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+from functools import partial
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from temgym_core.axial_map import (
+    aperture_pupil_and_specimen_map,
+    aperture_source_quadrature,
+    deflector_fields_T,
+    fast_gaussian_splat,
+    first_degree_indices,
+    jet_basis,
+    periodic_grating_transmission_1d,
+    safe_inv_2x2,
+    tilted_bundle_ray_maps,
+)
+from temgym_core.constants import energy2wavelength
+from temgym_core.evaluate import gaussian_intensity_image
+
+jax.config.update("jax_enable_x64", True)
+
+# Public Titan 300 (3217) optical geometry (einzel gun + 6-stage accelerator + 9 lenses + 5 dipoles).
+VOLTAGE_V = 300e3
+PHI0_V = 4500.0
+C2_APERTURE_Z_M = 0.65694
+C2_APERTURE_RADIUS_M = 35e-6
+SPECIMEN_Z_M = 0.9000
+CAMERA_Z_M = 1.6100
+
+PUBLIC_E_STEPS = jnp.array(
+    [
+        [0.032, 0.0015, -2366.968821, 10.0],
+        [0.038, 0.0015, 2366.968821, 10.0],
+        [0.150, 0.0080, 49250.0, 10.0],
+        [0.200, 0.0080, 49250.0, 10.0],
+        [0.250, 0.0080, 49250.0, 10.0],
+        [0.300, 0.0080, 49250.0, 10.0],
+        [0.350, 0.0080, 49250.0, 10.0],
+        [0.400, 0.0080, 49250.0, 10.0],
+    ],
+    dtype=jnp.float64,
+)
+
+NOMINAL_LENS_Z_M = jnp.array([0.5378, 0.6345, 0.7349, 0.8709, 0.9000, 1.0613, 1.1542, 1.2000, 1.2773])
+NOMINAL_LENS_HW_M = jnp.array([8e-3, 8e-3, 8e-3, 2.5e-3, 2e-3, 5e-3, 5e-3, 5e-3, 5e-3])
+NOMINAL_LENS_PEAK_T = jnp.array([
+    0.3448992513856406,
+    0.08702597898452924,
+    0.12,
+    0.08,
+    3.7047095502729284,
+    0.42593089889075114,
+    0.40730028566941406,
+    0.42314591224580655,
+    0.2625749714158713,
+])
+NOMINAL_DEFL_Z_M = jnp.array([0.3377, 0.8148, 0.8423, 0.9504, 0.9933])
+NOMINAL_DEFL_GAIN_T = jnp.full(5, 1e-4, dtype=jnp.float64)
+
+
+def unpack_52_params(u52: jnp.ndarray):
+    """Unpack 52 prior-scaled Titan parameters: 9x4 lens + 5x3 deflector + 1 C2 aperture z."""
+    lz = NOMINAL_LENS_Z_M + 2e-3 * u52[0:9]
+    lhw = NOMINAL_LENS_HW_M * (1.0 + 0.15 * u52[9:18])
+    lgain = 1.0 + 0.05 * u52[18:27]
+    lhyst = 0.002 * u52[27:36]
+    dz = NOMINAL_DEFL_Z_M + 2e-3 * u52[36:41]
+    dgain = NOMINAL_DEFL_GAIN_T * (1.0 + 0.10 * u52[41:46])
+    drot = jnp.deg2rad(5.0 * u52[46:51])
+    c2_z = C2_APERTURE_Z_M + 2e-3 * u52[51]
+    return lz, lhw, lgain, lhyst, dz, dgain, drot, c2_z
+
+
+def upper_one(u52, exc9, defl5, signs9, *, order: int = 3, steps_per_piece: int = 6):
+    lz, lhw, lgain, lhyst, dz, dgain, drot, c2_z = unpack_52_params(u52)
+    lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
+    dbxy = deflector_fields_T(defl5, dgain, drot)
+    return aperture_pupil_and_specimen_map(
+        0.0,
+        c2_z,
+        SPECIMEN_Z_M,
+        C2_APERTURE_RADIUS_M,
+        lz[:6],
+        lhw[:6],
+        lpeak[:6],
+        dz[:3],
+        dbxy[:3],
+        e_steps=PUBLIC_E_STEPS,
+        phi0_V=PHI0_V,
+        voltage_V=VOLTAGE_V,
+        order_upper=order,
+        steps_per_piece=steps_per_piece,
+    )
+
+
+def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_piece: int = 6):
+    lz, lhw, lgain, lhyst, dz, dgain, drot, _ = unpack_52_params(u52)
+    lpeak = NOMINAL_LENS_PEAK_T * exc9 * lgain * (1.0 + signs9 * lhyst)
+    dbxy = deflector_fields_T(defl5, dgain, drot)
+    th_b = float(energy2wavelength(VOLTAGE_V)) / 2.039e-10
+    kicks_xy = jnp.array([[0.0, 0.0], [th_b, 0.0], [-th_b, 0.0], [0.0, th_b], [0.0, -th_b]], dtype=jnp.float64)
+    return tilted_bundle_ray_maps(
+        SPECIMEN_Z_M,
+        CAMERA_Z_M,
+        lz[2:],
+        lhw[2:],
+        lpeak[2:],
+        dz[3:],
+        dbxy[3:],
+        y_spec0,
+        kicks_xy,
+        voltage_V=VOLTAGE_V,
+        order=order,
+        steps_per_piece=steps_per_piece,
+    )
+
+
+def render_titan_example_shot(
+    m_ap,
+    c_sp,
+    m_sp,
+    c_cams,
+    u_all,
+    s_all,
+    base_w,
+    du: float,
+    exps_u,
+    exps_l,
+    fidx_l,
+    offset_px,
+    dose: float,
+    pixel_size_m: float,
+    *,
+    crop_px: int = 64,
+    method: str = "stencil",
+) -> jnp.ndarray:
+    """Example Titan CrossGrating + 5-spot Au {200} composition built on temgym_core.axial_map."""
+    import math
+
+    source_sigma_m = 15e-9 / 2.3548
+    inv_mab = safe_inv_2x2(m_ap[:2, 2:])
+    s_m = s_all * source_sigma_m
+    dt = (inv_mab @ (C2_APERTURE_RADIUS_M * u_all.T - m_ap[:2, :2] @ s_m.T)).T
+    dx0 = jnp.hstack([s_m, dt])
+
+    sc_u = dx0 / jnp.array([30e-9, 30e-9, 2e-3, 2e-3])[None, :]
+    spec_pts = jnp.prod(sc_u[:, None, :] ** exps_u[None, :, :], axis=2) @ c_sp
+    j_u_spec = m_sp @ jnp.vstack([jnp.zeros((2, 2), dtype=jnp.float64), C2_APERTURE_RADIUS_M * inv_mab])
+
+    sc_l = (spec_pts - c_sp[0][None, :]) / jnp.array([25e-6, 25e-6, 3e-3, 3e-3])[None, :]
+    phi_l = jnp.prod(sc_l[:, None, :] ** exps_l[None, :, :], axis=2)
+
+    b_probs = jnp.array([0.75, 0.0625, 0.0625, 0.0625, 0.0625], dtype=jnp.float64)
+    sig_cx = jnp.hypot(j_u_spec[0, 0], j_u_spec[0, 1]) * du / math.sqrt(12.0)
+    sig_cy = jnp.hypot(j_u_spec[1, 0], j_u_spec[1, 1]) * du / math.sqrt(12.0)
+    g_off = 0.5 * 1.35 * 463e-9
+    trans = base_w * (
+        periodic_grating_transmission_1d(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off)
+        * periodic_grating_transmission_1d(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off)
+    )
+    at_cam = jnp.einsum("nm,bmj->bnj", phi_l, c_cams[:, :, :2]).reshape(-1, 2)
+    slopes_5 = jnp.einsum("nm,bmj->bnj", phi_l, c_cams[:, :, 2:])
+    valid_5 = 1.0 / (1.0 + (jnp.sum(slopes_5**2, axis=-1) / 2.25) ** 4)
+    w_all = (b_probs[:, None] * trans[None, :] * valid_5).ravel()
+
+    m_cam0 = c_cams[0, fidx_l, :2].T / jnp.array([25e-6, 25e-6, 3e-3, 3e-3])[None, :]
+    centres = jnp.column_stack((at_cam[:, 0], -at_cam[:, 1])) / pixel_size_m - offset_px
+    spot_var = jnp.maximum(jnp.sum(((m_cam0 @ (j_u_spec * du)) / pixel_size_m) ** 2) / 24.0, 1e-4)
+
+    if method == "gemm":
+        return gaussian_intensity_image(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px))
+    return fast_gaussian_splat(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=4)
+
+
+def _time_fn(fn, *args, repeats: int = 5):
+    t0 = time.perf_counter()
+    out = jax.block_until_ready(fn(*args))
+    t_cold = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    for _ in range(repeats):
+        out = jax.block_until_ready(fn(*args))
+    t_warm = (time.perf_counter() - t0) / repeats
+    return out, t_cold, t_warm
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch", type=int, default=32, help="Number of microscope settings per batch.")
+    parser.add_argument("--ap-points", type=int, default=95, help="C2 aperture quadrature grid points per axis.")
+    parser.add_argument("--crop-px", type=int, default=64, help="Detector ROI side in pixels.")
+    args = parser.parse_args()
+
+    n_batch = args.batch
+    print(f"JAX {jax.__version__} | Devices: {jax.devices()} | Batch: {n_batch} settings")
+
+    rng = np.random.default_rng(7)
+    u52 = jnp.zeros(52, dtype=jnp.float64)
+    # Isolated-projector / condenser excitations representative of full-column tomography
+    excs = np.zeros((n_batch, 9), dtype=np.float64)
+    excs[:, 0] = rng.uniform(0.6, 1.4, size=n_batch)
+    excs[:, 1] = rng.uniform(0.6, 1.4, size=n_batch)
+    excs[:, 2] = rng.uniform(0.4, 1.2, size=n_batch)
+    excs[:, 8] = rng.uniform(0.5, 1.4, size=n_batch)
+    excs_j = jnp.asarray(excs)
+    defls_j = jnp.asarray(rng.uniform(-0.2, 0.2, size=(n_batch, 5, 2)))
+    signs_j = jnp.ones((n_batch, 9), dtype=jnp.float64)
+
+    upper_batch = jax.jit(jax.vmap(partial(upper_one, order=3, steps_per_piece=6), in_axes=(None, 0, 0, 0)))
+    upper_jac_batch = jax.jit(
+        jax.vmap(
+            lambda e, d, s: jax.jacfwd(lambda u: upper_one(u, e, d, s, order=3, steps_per_piece=6))(u52),
+            in_axes=(0, 0, 0),
+        )
+    )
+
+    (_, m_ap_b, c_sp_b, m_sp_b), tc_uf, tw_uf = _time_fn(upper_batch, u52, excs_j, defls_j, signs_j)
+    print(
+        f"[Stage 1A Upper Forward]    compile={tc_uf:6.2f}s | warm={tw_uf*1e3:7.2f} ms "
+        f"({tw_uf/n_batch*1e3:6.3f} ms/setting)"
+    )
+
+    (_, jm_ap_b, jc_sp_b, jm_sp_b), tc_uj, tw_uj = _time_fn(upper_jac_batch, excs_j, defls_j, signs_j, repeats=3)
+    print(
+        f"[Stage 1A Upper 52p Jacfwd] compile={tc_uj:6.2f}s | warm={tw_uj*1e3:7.2f} ms "
+        f"({tw_uj/n_batch*1e3:6.3f} ms/setting)"
+    )
+
+    y_spec0_b = c_sp_b[:, 0, :]
+    lower_batch = jax.jit(jax.vmap(partial(lower_one, order=3, steps_per_piece=6), in_axes=(None, 0, 0, 0, 0)))
+    lower_jac_batch = jax.jit(
+        jax.vmap(
+            lambda e, d, s, y0, jy0: (
+                lambda j_uy: j_uy[0] + jnp.einsum("bmjy,yk->bmjk", j_uy[1], jy0)
+            )(jax.jacfwd(lambda u, y_in: lower_one(u, e, d, s, y_in, order=3, steps_per_piece=6), argnums=(0, 1))(u52, y0)),
+            in_axes=(0, 0, 0, 0, 0),
+        )
+    )
+
+    c_cams_b, tc_lf, tw_lf = _time_fn(lower_batch, u52, excs_j, defls_j, signs_j, y_spec0_b)
+    print(
+        f"[Stage 1B Lower 5-Bragg]    compile={tc_lf:6.2f}s | warm={tw_lf*1e3:7.2f} ms "
+        f"({tw_lf/n_batch*1e3:6.3f} ms/setting)"
+    )
+
+    jc_cams_b, tc_lj, tw_lj = _time_fn(
+        lower_jac_batch, excs_j, defls_j, signs_j, y_spec0_b, jc_sp_b[:, 0, :, :], repeats=3
+    )
+    print(
+        f"[Stage 1B Lower 52p Jacfwd] compile={tc_lj:6.2f}s | warm={tw_lj*1e3:7.2f} ms "
+        f"({tw_lj/n_batch*1e3:6.3f} ms/setting)"
+    )
+
+    # Stage 2: 64x64 CrossGrating + 5-spot Bragg detector rendering (stencil vs gemm)
+    u_all, s_all, base_w, du = aperture_source_quadrature(args.ap_points, 2)
+    u_all_j, s_all_j, base_w_j = jnp.asarray(u_all), jnp.asarray(s_all), jnp.asarray(base_w)
+    _, _, _, exps_np = jet_basis(3)
+    exps_j = jnp.asarray(exps_np)
+    fidx_j = jnp.asarray(first_degree_indices(3))
+    print(f"\nStage 2 Quadrature: {len(u_all)} specimen beamlets -> {5 * len(u_all)} Bragg spots -> {args.crop_px}x{args.crop_px} px")
+
+    rendered_imgs = {}
+    for method in ("stencil", "gemm"):
+        def render_one(ma, cs, ms, cc, _m=method):
+            return render_titan_example_shot(
+                ma, cs, ms, cc, u_all_j, s_all_j, base_w_j, du, exps_j, exps_j, fidx_j,
+                jnp.zeros(2, dtype=jnp.float64), 1e6, 112e-6,
+                crop_px=args.crop_px, method=_m,
+            )
+
+        render_batch_jit = jax.jit(jax.vmap(render_one))
+        render_jvp18_jit = jax.jit(
+            lambda ma, jma, cs, jcs, ms, jms, cc, jcc: jax.vmap(
+                lambda k: jax.jvp(
+                    render_one,
+                    (ma, cs, ms, cc),
+                    (jma[..., k], jcs[..., k], jms[..., k], jcc[..., k]),
+                )[1]
+            )(jnp.arange(18))
+        )
+
+        imgs, tc_r, tw_r = _time_fn(render_batch_jit, m_ap_b, c_sp_b, m_sp_b, c_cams_b, repeats=10)
+        _, tc_rj, tw_rj = _time_fn(
+            render_jvp18_jit,
+            m_ap_b[0], jm_ap_b[0], c_sp_b[0], jc_sp_b[0], m_sp_b[0], jm_sp_b[0], c_cams_b[0], jc_cams_b[0],
+            repeats=10,
+        )
+        rendered_imgs[method] = np.asarray(imgs)
+        print(
+            f"[Stage 2 {method:7s}]           compile={tc_r:6.2f}s | warm={tw_r*1e3:7.2f} ms "
+            f"({tw_r/n_batch*1e3:6.3f} ms/frame) | 18-tangent JVP={tw_rj*1e3:6.3f} ms/frame"
+        )
+
+    rel_diff = np.max(np.abs(rendered_imgs["stencil"] - rendered_imgs["gemm"])) / max(np.max(rendered_imgs["gemm"]), 1.0)
+    print(f"Max relative difference |stencil - gemm| / peak: {rel_diff:.3e}")
+
+
+if __name__ == "__main__":
+    main()

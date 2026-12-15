@@ -1,5 +1,8 @@
 # The Titan 300 (3217) of EDMORE in TemGym
 
+> **Looking to profile or speed up the full-column nonlinear GPU forward model & 52-parameter Jacobians?**
+> Start directly at **[`FORWARD_PROFILING.md`](FORWARD_PROFILING.md)** and run `python examples/titan/titan_forward_benchmark.py`.
+
 EDMORE's TEM twin describes a Thermo Fisher Titan 300 (3217) column in NeXus files. The script
 `titan_first_order.py` reads these files and computes the first-order optics from the specimen to
 the BM-Ceta camera. It downloads the files from EDMORE at commit `89da5c7` into `edmore/`. The files
@@ -63,3 +66,20 @@ tests compare it with `HardEdgeSolenoid` for a uniform field and with `GlaserLen
   2.5 and 2 mm) look chosen. The image rotations of the twin come from a Talos F200X table. Which
   real Titan measurements could we get?
 - The gun lens and the accelerator are left out. The first-order model starts at the specimen.
+
+## Full-column nonlinear forward model & GPU profiler (`titan_forward_benchmark.py`)
+
+`temgym_core.axial_map` provides general multi-chief-ray `jax.experimental.jet` (`Dopri5`) axial
+electromagnetic transfer maps (`section_ray_map`, `em_multi_ray_map`,
+`aperture_pupil_and_specimen_map`, `tilted_bundle_ray_maps`), periodic grating cell-overlap
+transmission (`periodic_grating_transmission_1d`), and local-stencil Gaussian detector splatting
+(`fast_gaussian_splat`). `titan_forward_benchmark.py` composes those general primitives on the full
+300 kV Titan column (`z = 0` einzel gun lens + 6-stage `tanh` accelerator + 9 cut-off Glaser bells +
+5 flat-top `tanh` dipoles + C2 aperture + 5-spot Au `{200}` reflections).
+
+To profile forward evaluation and 52-parameter forward-mode Jacobians (`jax.jacfwd` / `jax.jvp`)
+standalone without external downloads:
+
+```bash
+python examples/titan/titan_forward_benchmark.py
+```

@@ -1,0 +1,751 @@
+"""Fast multi-bundle Taylor-jet ray maps and local-stencil detector rendering for axial columns.
+
+While :func:`~temgym_core.ray_map.ray_map` traces one :class:`~temgym_core.series.SeriesRay` per
+direction through generic :class:`~temgym_core.components.Component` sequences, an electromagnetic
+column made of cut-off Glaser bells, flat-top ``tanh`` dipole deflectors, and ``tanh``
+electrostatic acceleration steps only needs its axial derivatives evaluated once per Runge-Kutta
+stage and shared across every chief-ray bundle and every ``jax.experimental.jet`` Taylor
+direction in lockstep.
+
+This module provides general, instrument-agnostic building blocks:
+
+- **Stage 1 (Column Optics):** :func:`em_multi_ray_map`, :func:`section_ray_map`,
+  :func:`aperture_pupil_and_specimen_map`, and :func:`tilted_bundle_ray_maps`.
+- **Stage 2 (Quadrature, Periodic Transmission & Detector Splatting):**
+  :func:`aperture_source_quadrature`, :func:`periodic_grating_transmission_1d`, and
+  :func:`fast_gaussian_splat`.
+"""
+
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+from itertools import product
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax.experimental.jet import jet
+
+from .config import require_x64
+from .constants import ELECTRON_MASS, ELEMENTARY_CHARGE, SPEED_OF_LIGHT
+from .evaluate import normal_interval_probability
+from .ray_map import RayMap
+
+EPS_REL = ELEMENTARY_CHARGE / (2.0 * ELECTRON_MASS * SPEED_OF_LIGHT**2)
+ETA_EM = math.sqrt(ELEMENTARY_CHARGE / (2.0 * ELECTRON_MASS))
+
+# Dormand-Prince 5th-order 6-stage Runge-Kutta tableau.
+DP5_C = jnp.array([0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0])
+DP5_A = (
+    (),
+    (1.0 / 5.0,),
+    (3.0 / 40.0, 9.0 / 40.0),
+    (44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0),
+    (19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0),
+    (9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0),
+)
+DP5_B = (35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0)
+
+
+def eta_per_tesla_metre(voltage_V: float) -> float:
+    """Relativistic magnetic coupling ``e * c / p`` in ``1 / (T * m)`` at fixed ``voltage_V``."""
+    momentum = math.sqrt(
+        voltage_V * ELEMENTARY_CHARGE * (voltage_V * ELEMENTARY_CHARGE + 2.0 * ELECTRON_MASS * SPEED_OF_LIGHT**2)
+    )
+    return ELEMENTARY_CHARGE * SPEED_OF_LIGHT / momentum
+
+
+@lru_cache(maxsize=16)
+def jet_basis(order: int = 5, n_dirs: int | None = None, seed: int = 0):
+    """Cached directional Taylor-jet basis and pseudoinverse recovery matrices in 4D phase space.
+
+    Returns ``(directions, pinvs_by_degree, exponents_tuple, exponents_array)``.
+    """
+    if n_dirs is None:
+        top = math.comb(order + 3, 3)
+        n_dirs = max(top + 8, int(math.ceil(1.15 * top)))
+    dirs = np.random.default_rng(seed).normal(size=(n_dirs, 4))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    pinvs, exps = [], [np.zeros((1, 4), dtype=int)]
+    for n in range(1, order + 1):
+        of_deg = np.array([e for e in product(range(n + 1), repeat=4) if sum(e) == n])
+        mon = np.prod(dirs[:, None, :] ** of_deg[None, :, :], axis=2)
+        pinvs.append(np.linalg.pinv(mon))
+        exps.append(of_deg)
+    exps_cat = np.concatenate(exps, axis=0)
+    exps_tuple = tuple(map(tuple, exps_cat.tolist()))
+    return dirs, tuple(pinvs), exps_tuple, exps_cat
+
+
+@lru_cache(maxsize=16)
+def first_degree_indices(order: int) -> np.ndarray:
+    """Indices of the 4 unit first-degree monomials ``(e_0, e_1, e_2, e_3)`` in :func:`jet_basis`."""
+    _, _, _, exps_np = jet_basis(order)
+    return np.array(
+        [int(np.flatnonzero((exps_np == unit).all(axis=1))[0]) for unit in np.eye(4, dtype=int)],
+        dtype=np.int32,
+    )
+
+
+def safe_inv_2x2(m22, eps_det: float = 1e-12) -> jnp.ndarray:
+    """Smooth damped ``2x2`` adjugate inverse (exact to ``< 1e-20`` away from ``det == 0``)."""
+    det = m22[0, 0] * m22[1, 1] - m22[0, 1] * m22[1, 0]
+    inv_det = det / (det * det + eps_det * eps_det)
+    adj = jnp.array([[m22[1, 1], -m22[0, 1]], [-m22[1, 0], m22[0, 0]]], dtype=m22.dtype)
+    return adj * inv_det
+
+
+def deflector_fields_T(deflector_cmd_xy, defl_gain_T, defl_rot_rad) -> jnp.ndarray:
+    """Convert commanded ``(x, y)`` dipole units to laboratory ``(Bx, By)`` peak Teslas."""
+    cos_r, sin_r = jnp.cos(defl_rot_rad), jnp.sin(defl_rot_rad)
+    x_cmd, y_cmd = deflector_cmd_xy[:, 0], deflector_cmd_xy[:, 1]
+    by = defl_gain_T * (x_cmd * cos_r - y_cmd * sin_r)
+    bx = -defl_gain_T * (x_cmd * sin_r + y_cmd * cos_r)
+    return jnp.stack((bx, by), axis=-1)
+
+
+def axial_magnetic_coeffs(
+    z,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    active_mask,
+    defl_z_m,
+    defl_bxy_T,
+    *,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+) -> jnp.ndarray:
+    """Return the 6 axial magnetic coefficients ``(B0, B1, B2, B3, Dx, Dy)`` at slice ``z``."""
+    floor = 1.0 / (1.0 + tail_cutoff**2)
+    peak = jnp.where(active_mask, lens_peak_T / (1.0 - floor), 0.0)
+    s = z - lens_z_m
+    a2 = lens_hw_m * lens_hw_m
+    inv_d = 1.0 / (a2 + s * s)
+    b0 = jnp.sum(peak * (a2 * inv_d - floor))
+    b1 = jnp.sum(peak * (a2 * s * inv_d**2))
+    b2 = -0.25 * jnp.sum(peak * a2 * (6.0 * s * s - 2.0 * a2) * inv_d**3)
+    b3 = 1.5 * jnp.sum(peak * a2 * s * (a2 - s * s) * inv_d**4)
+
+    if defl_z_m.shape[0] > 0:
+        start = defl_z_m - deflector_length_m / 2.0
+        end = defl_z_m + deflector_length_m / 2.0
+        prof = 0.5 * (jnp.tanh((z - start) / deflector_fringe_m) - jnp.tanh((z - end) / deflector_fringe_m))
+        dx = jnp.sum(defl_bxy_T[:, 0] * prof)
+        dy = jnp.sum(defl_bxy_T[:, 1] * prof)
+    else:
+        z0 = jnp.asarray(0.0, dtype=jnp.float64)
+        dx, dy = z0, z0
+    return jnp.stack((b0, b1, b2, b3, dx, dy))
+
+
+def axial_em_coeffs(
+    z,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    active_mask,
+    defl_z_m,
+    defl_bxy_T,
+    *,
+    e_steps: jnp.ndarray | None = None,
+    phi0_V: float = 0.0,
+    voltage_V: float = 200e3,
+    include_electrostatic: bool = True,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+) -> jnp.ndarray:
+    """Return 11 axial EM coefficients ``(B0..B3, Dx, Dy, U0..U4)`` at slice ``z``."""
+    floor = 1.0 / (1.0 + tail_cutoff**2)
+    peak = jnp.where(active_mask, lens_peak_T / (1.0 - floor), 0.0)
+    s = z - lens_z_m
+    a2 = lens_hw_m * lens_hw_m
+    inv_d = 1.0 / (a2 + s * s)
+    b0 = jnp.sum(peak * (a2 * inv_d - floor))
+    b1 = jnp.sum(peak * (a2 * s * inv_d**2))
+    b2 = -0.25 * jnp.sum(peak * a2 * (6.0 * s * s - 2.0 * a2) * inv_d**3)
+    b3 = 1.5 * jnp.sum(peak * a2 * s * (a2 - s * s) * inv_d**4)
+
+    if defl_z_m.shape[0] > 0:
+        start = defl_z_m - deflector_length_m / 2.0
+        end = defl_z_m + deflector_length_m / 2.0
+        in_d = (z >= start - 8.0 * deflector_fringe_m) & (z <= end + 8.0 * deflector_fringe_m)
+        prof = jnp.where(
+            in_d,
+            0.5 * (jnp.tanh((z - start) / deflector_fringe_m) - jnp.tanh((z - end) / deflector_fringe_m)),
+            0.0,
+        )
+        dx = jnp.sum(defl_bxy_T[:, 0] * prof)
+        dy = jnp.sum(defl_bxy_T[:, 1] * prof)
+    else:
+        z0 = jnp.asarray(0.0, dtype=jnp.float64)
+        dx, dy = z0, z0
+
+    if include_electrostatic and e_steps is not None:
+        e_arr = jnp.asarray(e_steps, dtype=jnp.float64)
+        z_s, d_s, du_s, k_s = e_arr[:, 0], e_arr[:, 1], e_arr[:, 2], e_arr[:, 3]
+        u = (z - z_s) / d_s
+        in_win = jnp.abs(u) < k_s
+        t_val = jnp.tanh(jnp.clip(u, -12.0, 12.0))
+        s2 = jnp.where(in_win, 1.0 - t_val * t_val, 0.0)
+        u0 = phi0_V + jnp.sum(jnp.where(u >= k_s, du_s, jnp.where(u <= -k_s, 0.0, du_s * 0.5 * (1.0 + t_val))))
+        u1 = jnp.sum(du_s * 0.5 * s2 / d_s)
+        u2 = jnp.sum(du_s * (-t_val * s2) / (d_s**2))
+        u3 = jnp.sum(du_s * s2 * (3.0 * t_val * t_val - 1.0) / (d_s**3))
+        u4 = jnp.sum(du_s * 4.0 * t_val * s2 * (2.0 - 3.0 * t_val * t_val) / (d_s**4))
+    else:
+        u0 = jnp.asarray(voltage_V, dtype=jnp.float64)
+        z0 = jnp.asarray(0.0, dtype=jnp.float64)
+        u1, u2, u3, u4 = z0, z0, z0, z0
+    return jnp.stack((b0, b1, b2, b3, dx, dy, u0, u1, u2, u3, u4))
+
+
+def _transverse_rate_poly(state4, coeffs, eta_tm: float):
+    """Relativistic constant-energy transverse momentum ray ODE RHS."""
+    b0, b1, b2, b3, fx, fy = coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4], coeffs[5]
+    x, y, px, py = state4[..., 0], state4[..., 1], state4[..., 2], state4[..., 3]
+    r2 = x * x + y * y
+    bz = b0 + b2 * r2
+    rad = b1 + b3 * r2
+    bx, by = fx + x * rad, fy + y * rad
+    u = px * px + py * py
+    inv_pz = 1.0 + u * (0.5 + u * (0.375 + 0.3125 * u))
+    return jnp.stack(
+        (
+            px * inv_pz,
+            py * inv_pz,
+            eta_tm * (by - py * bz * inv_pz),
+            eta_tm * (px * bz * inv_pz - bx),
+        ),
+        axis=-1,
+    )
+
+
+def _free_drift_poly(state4, distance):
+    x, y, px, py = state4[..., 0], state4[..., 1], state4[..., 2], state4[..., 3]
+    u = px * px + py * py
+    inv_pz = 1.0 + u * (0.5 + u * (0.375 + 0.3125 * u))
+    return jnp.stack((x + distance * px * inv_pz, y + distance * py * inv_pz, px, py), axis=-1)
+
+
+def _dp5_mag_step(q, h, stage_coeffs, eta_tm: float):
+    ks = []
+    for s_idx in range(6):
+        qs = q
+        for j, a_ij in enumerate(DP5_A[s_idx]):
+            qs = qs + (h * a_ij) * ks[j]
+        ks.append(_transverse_rate_poly(qs, stage_coeffs[s_idx], eta_tm))
+    return q + h * sum(b * k for b, k in zip(DP5_B, ks) if b != 0.0)
+
+
+def _slope_rate_em(state4, coeffs):
+    """Relativistic electrostatic + magnetic kinetic-slope ray ODE RHS."""
+    b0, b1, b2, b3, fx, fy, u0, u1, u2, u3, u4 = [coeffs[i] for i in range(11)]
+    x, y, xp, yp = state4[..., 0], state4[..., 1], state4[..., 2], state4[..., 3]
+    r2_raw = x * x + y * y
+    # Smooth C^inf off-bore saturation: exact to <1e-12 inside r <= 6 mm, prevents overflow on wide Bragg cones.
+    r2 = r2_raw / (1.0 + (r2_raw / 1e-3) ** 4)
+    s2_raw = xp * xp + yp * yp
+    scale_s = 1.0 / jnp.sqrt(1.0 + (s2_raw / 4.0) ** 4)
+    xp_s, yp_s = xp * scale_s, yp * scale_s
+
+    bz = b0 + b2 * r2
+    rad = b1 + b3 * r2
+    bx, by = fx + x * rad, fy + y * rad
+    phi = u0 - 0.25 * r2 * u2 + (r2 * r2) * (u4 / 64.0)
+    gr = -0.5 * u2 + r2 * (u4 / 16.0)
+    px_e, py_e = x * gr, y * gr
+    pz_e = u1 - 0.25 * r2 * u3
+
+    ph = phi * (1.0 + EPS_REL * phi)
+    gs = 1.0 + 2.0 * EPS_REL * phi
+    rho2 = 1.0 + xp_s * xp_s + yp_s * yp_s
+    rho = jnp.sqrt(rho2)
+    ce = rho2 / (2.0 * ph) * gs
+    cm = ETA_EM * rho / jnp.sqrt(ph)
+    xpp = ce * (px_e - xp_s * pz_e) + cm * ((1.0 + xp_s * xp_s) * by - yp_s * bz - xp_s * yp_s * bx)
+    ypp = ce * (py_e - yp_s * pz_e) + cm * (-(1.0 + yp_s * yp_s) * bx + xp_s * bz + xp_s * yp_s * by)
+    return jnp.stack((xp_s, yp_s, xpp, ypp), axis=-1)
+
+
+def _dp5_em_step(q, h, stage_coeffs):
+    ks = []
+    for s_idx in range(6):
+        qs = q
+        for j, a_ij in enumerate(DP5_A[s_idx]):
+            qs = qs + (h * a_ij) * ks[j]
+        ks.append(_slope_rate_em(qs, stage_coeffs[s_idx]))
+    return q + h * sum(b * k for b, k in zip(DP5_B, ks) if b != 0.0)
+
+
+def section_ray_map(
+    z_start,
+    z_end,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    *,
+    object_half_width: float = 1.2e-6,
+    half_angle: float = 12e-3,
+    order: int = 5,
+    steps_per_piece: int = 6,
+    voltage: float = 200e3,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+) -> RayMap:
+    """Build a :class:`~temgym_core.ray_map.RayMap` across ``[z_start, z_end]`` via single-ray ``jax.jet``."""
+    require_x64("section_ray_map")
+    dirs, pinvs, exps_tuple, _ = jet_basis(order=order)
+    n_dirs = dirs.shape[0]
+    eta_tm = eta_per_tesla_metre(voltage)
+    scales = jnp.array([object_half_width, object_half_width, half_angle, half_angle], dtype=jnp.float64)
+
+    lens_z_m = jnp.asarray(lens_z_m, dtype=jnp.float64)
+    lens_hw_m = jnp.asarray(lens_hw_m, dtype=jnp.float64)
+    lens_peak_T = jnp.asarray(lens_peak_T, dtype=jnp.float64)
+    defl_z_m = jnp.asarray(defl_z_m, dtype=jnp.float64)
+    defl_bxy_T = jnp.asarray(defl_bxy_T, dtype=jnp.float64)
+
+    cutoffs = jnp.concatenate((lens_z_m - tail_cutoff * lens_hw_m, lens_z_m + tail_cutoff * lens_hw_m))
+    offsets = jnp.array([-5.0, -2.0, -0.8, 0.0, 0.8, 2.0, 5.0])
+    lens_knots = (lens_z_m[:, None] + offsets[None, :] * lens_hw_m[:, None]).ravel()
+
+    if defl_z_m.shape[0] > 0:
+        defl_offsets = jnp.array([-0.009, -0.004, 0.0, 0.004, 0.009])
+        defl_knots = (defl_z_m[:, None] + defl_offsets[None, :]).ravel()
+        last_defl_z = jnp.max(defl_z_m + deflector_length_m / 2.0 + 8.0 * deflector_fringe_m)
+        raw_knots = jnp.concatenate((cutoffs, lens_knots, defl_knots))
+    else:
+        last_defl_z = jnp.asarray(z_start, dtype=jnp.float64)
+        raw_knots = jnp.concatenate((cutoffs, lens_knots))
+
+    last_field_z = jnp.maximum(jnp.max(lens_z_m + tail_cutoff * lens_hw_m), last_defl_z)
+    z_active_end = jnp.clip(last_field_z, z_start, z_end)
+    knots = jnp.sort(jnp.clip(raw_knots, z_start, z_active_end))
+    ends = jnp.concatenate((jnp.asarray(z_start, dtype=jnp.float64)[None], knots))
+    mid = 0.5 * (ends[:-1] + ends[1:])
+    active = jnp.abs(mid[:, None] - lens_z_m[None, :]) < tail_cutoff * lens_hw_m[None, :]
+
+    p_h = (ends[1:] - ends[:-1]) / steps_per_piece
+    z0_flat = (ends[:-1, None] + jnp.arange(steps_per_piece)[None, :] * p_h[:, None]).ravel()
+    h_flat = jnp.repeat(p_h, steps_per_piece)
+    act_flat = jnp.repeat(active, steps_per_piece, axis=0)
+
+    z_stages = z0_flat[:, None] + h_flat[:, None] * DP5_C[None, :]
+    all_coeffs = jax.vmap(
+        lambda zs, act: jax.vmap(
+            lambda z: axial_magnetic_coeffs(
+                z,
+                lens_z_m,
+                lens_hw_m,
+                lens_peak_T,
+                act,
+                defl_z_m,
+                defl_bxy_T,
+                tail_cutoff=tail_cutoff,
+                deflector_length_m=deflector_length_m,
+                deflector_fringe_m=deflector_fringe_m,
+            )
+        )(zs)
+    )(z_stages, act_flat)
+
+    y0 = (
+        jnp.zeros(4, dtype=jnp.float64),
+        jnp.zeros((n_dirs, order, 4), dtype=jnp.float64).at[:, 0, :].set(jnp.asarray(dirs) * scales),
+    )
+
+    def step_fn(carry, xs):
+        p0, d0 = carry
+        h, sc = xs
+        p_b = jnp.broadcast_to(p0, (n_dirs, 4))
+        vals, d_outs = jet(
+            lambda qb: _dp5_mag_step(qb, h, sc, eta_tm),
+            (p_b,),
+            (tuple(d0[:, k, :] for k in range(order)),),
+            factorial_scaled=False,
+        )
+        return (vals[0], jnp.stack(d_outs, axis=1)), None
+
+    (prim_mid, ders_mid), _ = jax.lax.scan(step_fn, y0, (h_flat, all_coeffs))
+    drift_dist = z_end - z_active_end
+    p_b = jnp.broadcast_to(prim_mid, (n_dirs, 4))
+    v_end, d_end = jet(
+        lambda qb: _free_drift_poly(qb, drift_dist),
+        (p_b,),
+        (tuple(ders_mid[:, k, :] for k in range(order)),),
+        factorial_scaled=False,
+    )
+    prim_end, ders_end = v_end[0], jnp.stack(d_end, axis=1)
+    coeffs4 = jnp.concatenate(
+        [prim_end[None, :]] + [jnp.asarray(pinvs[n - 1]) @ ders_end[:, n - 1, :] for n in range(1, order + 1)],
+        axis=0,
+    )
+    return RayMap(
+        coefficients=jnp.pad(coeffs4, ((0, 0), (0, 1))),
+        exponents=exps_tuple,
+        object_half_width=object_half_width,
+        half_angle=half_angle,
+        voltage=voltage,
+        frame_angle=0.0,
+    )
+
+
+def em_multi_ray_map(
+    z_start,
+    z_end,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    y0_chiefs,
+    *,
+    e_steps: jnp.ndarray | None = None,
+    phi0_V: float = 0.0,
+    voltage_V: float = 200e3,
+    object_half_width: float = 1.2e-6,
+    half_angle: float = 3e-3,
+    order: int = 3,
+    steps_per_piece: int = 8,
+    include_electrostatic: bool = True,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+) -> jnp.ndarray:
+    """Expand ``B`` chief rays ``y0_chiefs`` (shape ``(B, 4)``) across ``[z_start, z_end]`` simultaneously.
+
+    All ``B`` bundles and ``n_dirs`` Taylor-jet directions share one axial field evaluation per
+    Dormand-Prince RK5 stage. Returns polynomial coefficient tensor of shape ``(B, N_terms, 4)`` in
+    kinetic-slope coordinates ``(x, y, dx/dz, dy/dz)``.
+    """
+    require_x64("em_multi_ray_map")
+    dirs, pinvs, _, _ = jet_basis(order=order)
+    n_dirs = dirs.shape[0]
+    y0_arr = jnp.asarray(y0_chiefs, dtype=jnp.float64)
+    n_bundles = y0_arr.shape[0]
+    scales = jnp.array([object_half_width, object_half_width, half_angle, half_angle], dtype=jnp.float64)
+
+    lens_z_m = jnp.asarray(lens_z_m, dtype=jnp.float64)
+    lens_hw_m = jnp.asarray(lens_hw_m, dtype=jnp.float64)
+    lens_peak_T = jnp.asarray(lens_peak_T, dtype=jnp.float64)
+    defl_z_m = jnp.asarray(defl_z_m, dtype=jnp.float64)
+    defl_bxy_T = jnp.asarray(defl_bxy_T, dtype=jnp.float64)
+
+    cutoffs = jnp.concatenate((lens_z_m - tail_cutoff * lens_hw_m, lens_z_m + tail_cutoff * lens_hw_m))
+    lens_offsets = jnp.array([-5.0, -2.0, -0.7, 0.0, 0.7, 2.0, 5.0])
+    lens_knots = (lens_z_m[:, None] + lens_offsets[None, :] * lens_hw_m[:, None]).ravel()
+    knot_parts = [cutoffs, lens_knots]
+
+    if defl_z_m.shape[0] > 0:
+        defl_offsets = jnp.array([-0.011, -0.004, 0.0, 0.004, 0.011])
+        knot_parts.append((defl_z_m[:, None] + defl_offsets[None, :]).ravel())
+
+    if include_electrostatic and e_steps is not None:
+        e_arr = jnp.asarray(e_steps, dtype=jnp.float64)
+        e_offsets = jnp.array([-6.0, -1.8, 0.0, 1.8, 6.0])
+        knot_parts.append((e_arr[:, 0:1] + e_offsets[None, :] * e_arr[:, 1:2]).ravel())
+
+    knots = jnp.sort(jnp.clip(jnp.concatenate(knot_parts), z_start, z_end))
+    ends = jnp.concatenate(
+        (jnp.asarray(z_start, dtype=jnp.float64)[None], knots, jnp.asarray(z_end, dtype=jnp.float64)[None])
+    )
+    mid = 0.5 * (ends[:-1] + ends[1:])
+    active = jnp.abs(mid[:, None] - lens_z_m[None, :]) < tail_cutoff * lens_hw_m[None, :]
+
+    p_h = (ends[1:] - ends[:-1]) / steps_per_piece
+    z0_flat = (ends[:-1, None] + jnp.arange(steps_per_piece)[None, :] * p_h[:, None]).ravel()
+    h_flat = jnp.repeat(p_h, steps_per_piece)
+    act_flat = jnp.repeat(active, steps_per_piece, axis=0)
+
+    d_init = (
+        jnp.zeros((n_bundles, n_dirs, order, 4), dtype=jnp.float64)
+        .at[:, :, 0, :]
+        .set(jnp.asarray(dirs)[None, :, :] * scales[None, None, :])
+    )
+    y0 = (y0_arr, d_init)
+
+    def step_fn(carry, xs):
+        p0, d0 = carry
+        z0_s, h, act = xs
+        zs = z0_s + h * DP5_C
+        sc = jax.vmap(
+            lambda z: axial_em_coeffs(
+                z,
+                lens_z_m,
+                lens_hw_m,
+                lens_peak_T,
+                act,
+                defl_z_m,
+                defl_bxy_T,
+                e_steps=e_steps,
+                phi0_V=phi0_V,
+                voltage_V=voltage_V,
+                include_electrostatic=include_electrostatic,
+                tail_cutoff=tail_cutoff,
+                deflector_length_m=deflector_length_m,
+                deflector_fringe_m=deflector_fringe_m,
+            )
+        )(zs)
+        p_b = jnp.broadcast_to(p0[:, None, :], (n_bundles, n_dirs, 4)).reshape(n_bundles * n_dirs, 4)
+        d_flat = d0.reshape(n_bundles * n_dirs, order, 4)
+        vals, d_outs = jet(
+            lambda qb: _dp5_em_step(qb, h, sc),
+            (p_b,),
+            (tuple(d_flat[:, k, :] for k in range(order)),),
+            factorial_scaled=False,
+        )
+        p_next = vals.reshape(n_bundles, n_dirs, 4)[:, 0, :]
+        d_next = jnp.stack(d_outs, axis=1).reshape(n_bundles, n_dirs, order, 4)
+        return (p_next, d_next), None
+
+    (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (z0_flat, h_flat, act_flat))
+    return jnp.concatenate(
+        [prim_end[:, None, :]]
+        + [jnp.einsum("md,bdj->bmj", jnp.asarray(pinvs[n - 1]), ders_end[:, :, n - 1, :]) for n in range(1, order + 1)],
+        axis=1,
+    )
+
+
+def aperture_pupil_and_specimen_map(
+    z_source,
+    z_aperture,
+    z_specimen,
+    aperture_radius_m: float,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    *,
+    e_steps: jnp.ndarray | None = None,
+    phi0_V: float = 0.0,
+    voltage_V: float = 200e3,
+    source_half_width: float = 30e-9,
+    source_half_angle: float = 2e-3,
+    order_upper: int = 3,
+    steps_per_piece: int = 8,
+):
+    """Expand source -> limiting aperture -> specimen and return ``(log_omega, m_ap, c_sp, m_sp)``."""
+    ap_scales = jnp.array([source_half_width, source_half_width, 1e-4, 1e-4], dtype=jnp.float64)
+    c_ap = em_multi_ray_map(
+        z_source,
+        z_aperture,
+        lens_z_m,
+        lens_hw_m,
+        lens_peak_T,
+        defl_z_m,
+        defl_bxy_T,
+        jnp.zeros((1, 4), dtype=jnp.float64),
+        e_steps=e_steps,
+        phi0_V=phi0_V,
+        voltage_V=voltage_V,
+        object_half_width=source_half_width,
+        half_angle=1e-4,
+        order=1,
+        steps_per_piece=steps_per_piece,
+        include_electrostatic=e_steps is not None,
+    )[0]
+    fidx1 = jnp.asarray(first_degree_indices(1))
+    ref_ap = c_ap[0]
+    m_ap = c_ap[fidx1].T / ap_scales[None, :]
+    det_mab = jnp.abs(m_ap[0, 2] * m_ap[1, 3] - m_ap[0, 3] * m_ap[1, 2])
+    log_omega = math.log(math.pi * aperture_radius_m**2) - jnp.log(jnp.maximum(det_mab, 1e-30))
+
+    t0_chief = -(safe_inv_2x2(m_ap[:2, 2:]) @ ref_ap[:2])
+    y0_chief = jnp.array([[0.0, 0.0, t0_chief[0], t0_chief[1]]], dtype=jnp.float64)
+
+    sp_scales = jnp.array([source_half_width, source_half_width, source_half_angle, source_half_angle], dtype=jnp.float64)
+    c_sp = em_multi_ray_map(
+        z_source,
+        z_specimen,
+        lens_z_m,
+        lens_hw_m,
+        lens_peak_T,
+        defl_z_m,
+        defl_bxy_T,
+        y0_chief,
+        e_steps=e_steps,
+        phi0_V=phi0_V,
+        voltage_V=voltage_V,
+        object_half_width=source_half_width,
+        half_angle=source_half_angle,
+        order=order_upper,
+        steps_per_piece=steps_per_piece,
+        include_electrostatic=e_steps is not None,
+    )[0]
+    fidx_u = jnp.asarray(first_degree_indices(order_upper))
+    m_sp = c_sp[fidx_u].T / sp_scales[None, :]
+    return log_omega, m_ap, c_sp, m_sp
+
+
+def tilted_bundle_ray_maps(
+    z_start,
+    z_end,
+    lens_z_m,
+    lens_hw_m,
+    lens_peak_T,
+    defl_z_m,
+    defl_bxy_T,
+    y0_base,
+    slope_kicks_xy=None,
+    *,
+    voltage_V: float = 200e3,
+    object_half_width: float = 25e-6,
+    half_angle: float = 3e-3,
+    order: int = 3,
+    steps_per_piece: int = 8,
+    tail_cutoff: float = 20.0,
+    deflector_length_m: float = 0.010,
+    deflector_fringe_m: float = 0.002,
+) -> jnp.ndarray:
+    """Expand ``B`` local Taylor maps around ``y0_base`` tilted by arbitrary angular kicks ``slope_kicks_xy``.
+
+    Parameters
+    ----------
+    y0_base : array_like, shape ``(4,)``
+        Base chief-ray state ``(x0, y0, dx0/dz, dy0/dz)`` at ``z_start``.
+    slope_kicks_xy : array_like, shape ``(B, 2)``, optional
+        Angular kicks ``(dx/dz, dy/dz)`` added to ``y0_base`` for each bundle (e.g. ``(0, 0)``
+        plus diffracted reflections from :class:`~temgym_core.components.BraggSample`). If ``None``,
+        expands a single bundle at ``y0_base``.
+    """
+    base = jnp.asarray(y0_base, dtype=jnp.float64)
+    if slope_kicks_xy is None:
+        y0_chiefs = base[None, :]
+    else:
+        kicks_2d = jnp.asarray(slope_kicks_xy, dtype=jnp.float64)
+        kicks_4d = jnp.pad(kicks_2d, ((0, 0), (2, 0)))
+        y0_chiefs = base[None, :] + kicks_4d
+
+    return em_multi_ray_map(
+        z_start,
+        z_end,
+        lens_z_m,
+        lens_hw_m,
+        lens_peak_T,
+        defl_z_m,
+        defl_bxy_T,
+        y0_chiefs,
+        voltage_V=voltage_V,
+        object_half_width=object_half_width,
+        half_angle=half_angle,
+        order=order,
+        steps_per_piece=steps_per_piece,
+        include_electrostatic=False,
+        tail_cutoff=tail_cutoff,
+        deflector_length_m=deflector_length_m,
+        deflector_fringe_m=deflector_fringe_m,
+    )
+
+
+@lru_cache(maxsize=16)
+def aperture_source_quadrature(aperture_points: int, source_nodes: int):
+    """Cached ``(u_all, s_all, base_weights, du)`` quadrature arrays on unit disk x 2D Gauss-Hermite source."""
+    side = np.linspace(-1.0, 1.0, int(aperture_points))
+    du = float(side[1] - side[0])
+    uu, vv = np.meshgrid(side, side)
+    inside = uu**2 + vv**2 <= 1.0
+    ap_grid = np.c_[uu[inside], vv[inside]]
+
+    if int(source_nodes) <= 1:
+        src_grid = np.zeros((1, 2), dtype=np.float64)
+        src_w = np.ones(1, dtype=np.float64)
+    else:
+        nodes, nw = np.polynomial.hermite_e.hermegauss(int(source_nodes))
+        sx, sy = np.meshgrid(nodes, nodes)
+        src_grid = np.c_[sx.ravel(), sy.ravel()]
+        src_w = np.outer(nw, nw).ravel() / (2.0 * math.pi)
+
+    u_all = np.repeat(ap_grid, len(src_grid), axis=0).astype(np.float64)
+    s_all = np.tile(src_grid, (len(ap_grid), 1)).astype(np.float64)
+    base_w = (np.tile(src_w, len(ap_grid)) / len(ap_grid)).astype(np.float64)
+    return u_all, s_all, base_w, du
+
+
+def periodic_grating_transmission_1d(u, sigma, period_m: float, hole_fraction: float, offset_m: float = 0.0):
+    """All-scale 1D periodic square-bar grating open-hole probability for a Gaussian beamlet footprint.
+
+    Smoothly blends an exact 5-period ``erf`` window (for sharp resolved bars) into the 2-harmonic
+    periodic Fourier series (for wide multi-period beamlets), preserving average open fraction
+    ``hole_fraction`` everywhere.
+    """
+    h_half = 0.5 * hole_fraction * period_m
+    u_mod = jnp.mod(u - offset_m + 0.5 * period_m, period_m) - 0.5 * period_m
+    sig = jnp.maximum(sigma, 1e-12)
+    erf_5 = (
+        normal_interval_probability((-h_half - u_mod) / sig, (h_half - u_mod) / sig)
+        + normal_interval_probability((-h_half - (u_mod - period_m)) / sig, (h_half - (u_mod - period_m)) / sig)
+        + normal_interval_probability((-h_half - (u_mod + period_m)) / sig, (h_half - (u_mod + period_m)) / sig)
+        + normal_interval_probability((-h_half - (u_mod - 2.0 * period_m)) / sig, (h_half - (u_mod - 2.0 * period_m)) / sig)
+        + normal_interval_probability((-h_half - (u_mod + 2.0 * period_m)) / sig, (h_half - (u_mod + 2.0 * period_m)) / sig)
+    )
+    s_rel = sig / period_m
+    fourier_2 = (
+        hole_fraction
+        + (2.0 * jnp.sin(math.pi * hole_fraction) / math.pi)
+        * jnp.exp(-2.0 * (math.pi * s_rel) ** 2)
+        * jnp.cos(2.0 * math.pi * u_mod / period_m)
+        + (jnp.sin(2.0 * math.pi * hole_fraction) / math.pi)
+        * jnp.exp(-8.0 * (math.pi * s_rel) ** 2)
+        * jnp.cos(4.0 * math.pi * u_mod / period_m)
+    )
+    w_wide = jax.nn.sigmoid((s_rel - 0.32) / 0.04)
+    return (1.0 - w_wide) * erf_5 + w_wide * fourier_2
+
+
+def fast_gaussian_splat(
+    centres,
+    variance,
+    weights,
+    dose: float = 1.0,
+    background: float = 0.0,
+    *,
+    shape_yx: tuple[int, int],
+    stencil_half: int = 4,
+) -> jnp.ndarray:
+    """Local-stencil pixel-box Gaussian integrator matching :func:`~temgym_core.evaluate.gaussian_intensity_image`."""
+    ny, nx = shape_yx
+    k = 2 * stencil_half + 1
+    width = jnp.sqrt(jnp.maximum(variance, 1e-12))
+    cx = centres[:, 0] + nx / 2.0
+    cy = centres[:, 1] + ny / 2.0
+
+    ix0 = jnp.clip(jnp.floor(jax.lax.stop_gradient(cx)).astype(jnp.int32) - stencil_half, 0, nx - k)
+    iy0 = jnp.clip(jnp.floor(jax.lax.stop_gradient(cy)).astype(jnp.int32) - stencil_half, 0, ny - k)
+    offsets = jnp.arange(k + 1, dtype=jnp.float64)[None, :]
+    xe = ix0[:, None] + offsets
+    ye = iy0[:, None] + offsets
+
+    px = normal_interval_probability((xe[:, :-1] - cx[:, None]) / width, (xe[:, 1:] - cx[:, None]) / width)
+    py = normal_interval_probability((ye[:, :-1] - cy[:, None]) / width, (ye[:, 1:] - cy[:, None]) / width)
+    patches = (dose * weights)[:, None, None] * (py[:, :, None] * px[:, None, :])
+
+    rr = iy0[:, None, None] + jnp.arange(k, dtype=jnp.int32)[None, :, None]
+    cc = ix0[:, None, None] + jnp.arange(k, dtype=jnp.int32)[None, None, :]
+    flat_idx = (rr * nx + cc).ravel()
+    img = jnp.zeros(ny * nx, dtype=jnp.float64).at[flat_idx].add(patches.ravel()).reshape(ny, nx)
+    return img + background
+
+
+__all__ = [
+    "aperture_pupil_and_specimen_map",
+    "aperture_source_quadrature",
+    "axial_em_coeffs",
+    "axial_magnetic_coeffs",
+    "deflector_fields_T",
+    "em_multi_ray_map",
+    "eta_per_tesla_metre",
+    "fast_gaussian_splat",
+    "first_degree_indices",
+    "jet_basis",
+    "periodic_grating_transmission_1d",
+    "safe_inv_2x2",
+    "section_ray_map",
+    "tilted_bundle_ray_maps",
+]
