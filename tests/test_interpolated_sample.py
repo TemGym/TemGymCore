@@ -349,6 +349,33 @@ def test_bragg_2d_transmission_preserves_displaced_coherent_field(unit, scale):
     assert output.wavelength_unit == unit
 
 
+def test_bragg_sample_splits_a_ray_into_its_orders_by_intensity():
+    from temgym_core.components import BraggSample
+    from temgym_core.constants import energy2wavelength
+    from temgym_core.ray import Ray
+
+    # Gold {200}: three quarters stay in the direct beam, a sixteenth goes to each reflection.
+    d = 0.2039e-9
+    orders = np.array([(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)])
+    coefficients = np.sqrt([0.75, 0.0625, 0.0625, 0.0625, 0.0625]) * np.exp(1j * np.arange(5))
+    sample = BraggSample(q_xy=jnp.asarray(2 * np.pi * orders / d),
+                         coefficients=jnp.asarray(coefficients))
+    rays = Ray(x=jnp.array([1e-9, -2e-9]), y=0.0, dx=jnp.array([1e-4, 0.0]), dy=0.0, z=0.0,
+               pathlength=0.0, voltage=300e3, amplitude=jnp.array([1.0, 0.5]))
+    children = jax.jit(lambda r: sample(r))(rays)
+
+    assert children.x.shape == (10,)
+    np.testing.assert_allclose(children.x, np.repeat([1e-9, -2e-9], 5))
+    bragg = energy2wavelength(300e3) / d
+    np.testing.assert_allclose(children.dx - np.repeat([1e-4, 0.0], 5),
+                               np.tile(orders[:, 0], 2) * bragg, atol=1e-15)
+    np.testing.assert_allclose(children.dy, np.tile(orders[:, 1], 2) * bragg, atol=1e-15)
+    intensity = np.asarray(children.amplitude).reshape(2, 5) ** 2
+    np.testing.assert_allclose(intensity.sum(axis=1), [1.0, 0.25])
+    np.testing.assert_allclose(intensity[0], np.abs(coefficients) ** 2)
+    assert sample(Ray(x=0.0, y=0.0, dx=0.0, dy=0.0, z=0.0, pathlength=0.0)).x.shape == (5,)
+
+
 def test_bragg_sample_is_jittable_and_origin_derivative_preserves_order_phase():
     from dataclasses import replace
     from temgym_core import BraggSample
@@ -417,8 +444,3 @@ def test_bragg_unit_cell_rejects_ambiguous_or_invalid_sampling(changes, message)
         BraggSample.from_unit_cell(**(kwargs | changes))
 
 
-def test_bragg_sample_rejects_singular_rays():
-    from temgym_core.ray import Ray
-
-    with pytest.raises(NotImplementedError, match="BraggSample"):
-        _bragg_grating()(Ray(x=0., y=0., dx=0., dy=0., z=0., pathlength=0.))

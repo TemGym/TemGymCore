@@ -272,6 +272,35 @@ class BraggSample(Component):
         phase = (jnp.asarray(xy) - jnp.asarray(self.origin_xy)) @ jnp.asarray(self.q_xy).T
         return jnp.sum(coefficients * jnp.exp(1j * phase), axis=-1)
 
+    def _call_ray(self, ray):
+        """Split each ray into one ray per order, for an incoherent image.
+
+        A ray has no phase, so the orders add in intensity. The child of order m takes the
+        momentum kick q_m / k, the Bragg angle wavelength / d, and the amplitude
+        |c_m| times the parent's. Its intensity is |c_m|**2 times the parent's. N rays and
+        M orders give N*M rays, the parents' rays first and their orders within each.
+        """
+        from ..constants import energy2wavelength
+
+        ray = ray.to_vector()
+        shape = jnp.broadcast_shapes(*(jnp.shape(v) for v in jax.tree.leaves(ray)))
+        ray = jax.tree.map(lambda value: jnp.broadcast_to(value, shape), ray)
+        q = jnp.asarray(self.q_xy)
+        coefficients = jnp.broadcast_to(jnp.asarray(self.coefficients), shape + q.shape[:1])
+        if self.angular_response is not None:
+            direction = jnp.stack((ray.dx, ray.dy, jnp.ones_like(ray.dx)), axis=-1)
+            direction /= jnp.linalg.norm(direction, axis=-1, keepdims=True)
+            normal = jnp.asarray(self.surface_normal_xyz)
+            grazing = jnp.arcsin(jnp.clip(-direction @ (normal / jnp.linalg.norm(normal)), -1, 1))
+            coefficients = self.coefficients_at(grazing, ray.voltage)
+        k = 2 * jnp.pi / energy2wavelength(ray.voltage)
+        momenta = jnp.stack((ray.dx, ray.dy), axis=-1)[:, None, :] + q / k[:, None, None]
+        children = jax.tree.map(lambda value: jnp.repeat(value, q.shape[0], axis=0), ray)
+        return children.derive(
+            dx=momenta[..., 0].ravel(), dy=momenta[..., 1].ravel(),
+            amplitude=(ray.amplitude[:, None] * jnp.abs(coefficients)).ravel(),
+        )
+
     def _call_gaussian(self, ray: GaussianBeam) -> GaussianBeam:
         ray = ray.to_vector()
         q = jnp.asarray(self.q_xy)
