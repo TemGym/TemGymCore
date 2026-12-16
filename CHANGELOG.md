@@ -68,6 +68,8 @@ All notable changes to this project are documented here. The format follows
 - The Titan benchmark reports the full 52-parameter image Jacobian of the stencil render as its
   own stage and does not render tangents whose Stage 1 Jacobian columns are zero for the whole
   batch (42 of 52 here: 2.18 to 2.00 ms per frame).
+- `render_titan_example_shot` with `skip_dark_bundles` takes one branch per frame instead of one
+  per Bragg bundle when at most one bundle is lit (render 11.5 to 9.0 ms at batch 32).
 
 ## [0.2.0rc1] - 2026-12-09
 

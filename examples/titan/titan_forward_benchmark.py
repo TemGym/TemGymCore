@@ -341,7 +341,17 @@ def render_titan_example_shot(
 
         return jax.lax.cond(dark, lambda: jnp.zeros((crop_px, crop_px), dtype=jnp.float64), lit)
 
-    return jnp.sum(jax.lax.map(splat_bundle, (c_cams, b_probs, dark_all)), axis=0)
+    def several_lit():
+        return jnp.sum(jax.lax.map(splat_bundle, (c_cams, b_probs, dark_all)), axis=0)
+
+    def at_most_one_lit():
+        # The usual case, without a branch per bundle: every branch stalls the GPU while its condition
+        # is read back. With no lit bundle the first one is splatted with zero weight.
+        first = jnp.argmin(dark_all)
+        centres_b, w_b = bundle_spots(sc_l, c_cams[first], b_probs[first] * ~dark_all[first], trans)
+        return splat(centres_b, spot_var, w_b)
+
+    return jax.lax.cond(jnp.sum(~dark_all) <= 1, at_most_one_lit, several_lit)
 
 
 def spot_sigma_px(m_ap, m_sp, c_cams, du: float, fidx_l, pixel_size_m: float):
