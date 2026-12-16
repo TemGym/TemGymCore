@@ -109,6 +109,7 @@ _EXPORTS = {
     "RayMap": "ray_map",
     "ray_integral": "ray_integral",
     "em_multi_ray_map": "axial_map",
+    "em_step_budget": "axial_map",
     "section_ray_map": "axial_map",
     "aperture_pupil_and_specimen_map": "axial_map",
     "tilted_bundle_ray_maps": "axial_map",

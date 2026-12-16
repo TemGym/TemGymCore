@@ -6,6 +6,81 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `temgym_core.axial_map`: `em_multi_ray_map` and `tilted_bundle_ray_maps` take `n_steps`, a static
+  number of integrator steps spent only where the mesh needs them (none on the zero-length pieces
+  left by clipped knots, one on field-free pieces), and `drift_unenergised`, which also treats
+  un-energised lenses and deflectors as field-free. `aperture_pupil_and_specimen_map` takes
+  `n_steps_aperture` and `n_steps_specimen`. `em_step_budget` returns the step count that
+  reproduces the default mesh without its wasted steps. Without these arguments nothing changes.
+- `em_multi_ray_map` and `tilted_bundle_ray_maps` take `n_dirs`, the number of Taylor-jet
+  directions the map is recovered from. The default oversamples (28 at third order); the minimum of
+  20 gives the same map up to rounding at proportionally lower cost. The Titan benchmark uses 20 for
+  the lower column.
+- `em_multi_ray_map`, `tilted_bundle_ray_maps` and `aperture_pupil_and_specimen_map` take
+  `compose_steps`. With it, values on a GPU with a working Pallas (Triton) backend are built by
+  integrating only the chief rays step by step, expanding the Taylor map of every step at once and
+  composing the step maps with a tree of matrix products. The map agrees with the default to about
+  1e-12 of its largest coefficient. The work grows with bundles times steps (including an outer
+  `vmap` batch), so it suits long integrations of few bundles. Derivatives, the CPU and GPUs
+  without that backend are unaffected.
+- `aperture_pupil_and_specimen_map` takes `n_dirs_specimen`, forwarded as `n_dirs` to its
+  source -> specimen map.
+- `em_multi_ray_map`, `tilted_bundle_ray_maps` and `aperture_pupil_and_specimen_map` take
+  `tangent_chunks=(n_chunks, n_active)` for first derivatives in forward mode. The integrator steps
+  are split into chunks that are integrated side by side and composed; under `jacfwd` each chunk
+  carries only the `n_active` tangents that act on it directly, chosen at run time, plus four
+  chief-ray directions shared by all parameters. Derivatives agree with the default to about 1e-12
+  of the largest entry. If more than `n_active` parameters act on one chunk the derivatives are
+  NaN rather than wrong.
+
+### Changed
+- `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the
+  integrator loop, which roughly halves the number of kernels per step. Results are unchanged; the
+  first call compiles more slowly. On CPU the previous layout is kept.
+- `em_multi_ray_map` evaluates the axial field for all steps once before the integrator loop, takes
+  square roots of Taylor series with a direct recurrence instead of JAX's `pow`/`log` rule, divides
+  Taylor series with one division instead of one per order, and on a
+  GPU uses a magnetic-only right-hand side on sections without electrostatic steps and carries the
+  reference ray broadcast over the jet directions. Results agree with the previous code to 2e-13;
+  the Titan column stages run 1.5x to 2.1x faster on a GH200.
+- `em_multi_ray_map` values on a GPU with a working Pallas (Triton) backend come from one
+  hand-written kernel that carries each ray through all integrator steps in registers. Derivatives,
+  the CPU and GPUs without that backend keep the loop. Results agree to 2e-15; the Titan forward
+  column stages run 1.3x (upper) and 2.9x (lower) faster, at the price of a slower first call.
+- `examples/titan/titan_forward_benchmark.py` uses step budgets, differentiates each column half
+  only against the parameters it depends on, and renders frames in a per-frame loop instead of
+  `vmap`. `--legacy` restores the previous configuration.
+- `render_titan_example_shot` in that benchmark takes `stencil_half` and `skip_dark_bundles`; the
+  benchmark picks the splat window from the largest spot width (5x5 instead of 9x9 here) and skips
+  Bragg bundles that lie entirely off the detector. Images and Jacobians agree with the previous
+  render to 1e-14; the render runs 2.6x faster. Its polynomial evaluation (`poly_eval`) has a
+  tangent rule that contracts coefficients before forming tangents, which makes the 52-parameter
+  render Jacobian another 2.5x faster. The monomial basis is built once by multiplication and
+  shared, spots of a Bragg bundle are evaluated inside the skip branch so that skipped bundles
+  form no tangents, and the two grating-transmission factors stay in separate GPU kernels.
+- The Titan benchmark builds the upper-column map with `compose_steps`: 2.7x faster forward at
+  batch 32 on a GH200 (18.0 to 6.6 ms), ahead of the default up to a batch of about 130.
+  It also recovers the source -> specimen map from 20 instead of 28 jet directions (upper
+  52-parameter Jacobian 127 to 119 ms).
+- The Titan benchmark takes both column Jacobians with `tangent_chunks` (upper 119 to 48 ms, lower
+  86 to 46 ms at batch 32 on a GH200) and stops if a Jacobian is not finite.
+- The Titan benchmark reports the full 52-parameter image Jacobian of the stencil render as its
+  own stage and does not render tangents whose Stage 1 Jacobian columns are zero for the whole
+  batch (42 of 52 here: 2.18 to 2.00 ms per frame).
+- `render_titan_example_shot` with `skip_dark_bundles` takes one branch per frame instead of one
+  per Bragg bundle when at most one bundle is lit (render 11.5 to 9.0 ms at batch 32).
+- The Titan benchmark evaluates the grating transmission through a contracted tangent rule: its
+  derivatives are formed once per frame instead of once per tangent (52-parameter render Jacobian
+  63.0 to 58.2 ms at batch 32).
+- `render_titan_example_shot` can report the lit Bragg bundles (`return_lit`) and render a single
+  named bundle without the test and its branch (`lit_bundle`). The Titan benchmark's render Jacobian
+  uses the flags of the forward render to do so for frames with at most one lit bundle
+  (58.1 to 54.7 ms at batch 32; the forward render goes from 9.00 to 9.10 ms).
+- The Titan benchmark's column Jacobians first try the smallest `tangent_chunks` reservation that
+  fits its settings and fall back to the roomier one if the result is not finite (upper 47.6 to
+  43.9 ms, lower 45.6 to 39.7 ms at batch 32, no fallback needed).
+
 ## [0.2.0rc1] - 2026-12-09
 
 ### Added
