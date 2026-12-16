@@ -50,6 +50,8 @@ All notable changes to this project are documented here. The format follows
   render Jacobian another 2.5x faster. The monomial basis is built once by multiplication and
   shared, spots of a Bragg bundle are evaluated inside the skip branch so that skipped bundles
   form no tangents, and the two grating-transmission factors stay in separate GPU kernels.
+- The Titan benchmark builds the upper-column map with `compose_steps`: 2.7x faster forward at
+  batch 32 on a GH200 (18.0 to 6.6 ms), ahead of the default up to a batch of about 130.
 
 ## [0.2.0rc1] - 2026-12-09
 
