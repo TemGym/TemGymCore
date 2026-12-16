@@ -244,6 +244,31 @@ def poly_eval(x, coeffs, exps):
     return poly_from_basis(x, coeffs, *monomial_basis(jax.lax.stop_gradient(x), exps))
 
 
+def grating_transmission(u, sigma, period_m: float, hole_fraction: float, offset_m: float = 0.0):
+    """:func:`~temgym_core.axial_map.periodic_grating_transmission_1d` with a contracted tangent rule.
+
+    The transmission is a sum of twenty error-function terms per beamlet. Its derivatives with respect
+    to the position and the footprint are formed once, so every tangent costs two products per beamlet
+    instead of a pass through all the terms.
+    """
+
+    def value(uu, ss):
+        return periodic_grating_transmission_1d(uu, ss, period_m, hole_fraction, offset_m)
+
+    @jax.custom_jvp
+    def transmission(uu, ss):
+        return value(uu, ss)
+
+    @transmission.defjvp
+    def _transmission_jvp(primals, tangents):
+        uu, ss = primals
+        out, by_u = jax.jvp(lambda a: value(a, ss), (uu,), (jnp.ones_like(uu),))
+        by_s = jax.jvp(lambda b: value(uu, b), (ss,), (jnp.ones_like(ss),))[1]
+        return out, by_u * tangents[0] + by_s * tangents[1]
+
+    return transmission(u, sigma)
+
+
 def render_titan_example_shot(
     m_ap,
     c_sp,
@@ -292,8 +317,8 @@ def render_titan_example_shot(
     # together, the two run several times slower than as two kernels, so keep the compiler from merging them.
     trans_x, trans_y = jax.lax.optimization_barrier(
         (
-            periodic_grating_transmission_1d(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off),
-            periodic_grating_transmission_1d(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off),
+            grating_transmission(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off),
+            grating_transmission(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off),
         )
     )
     trans = base_w * (trans_x * trans_y)

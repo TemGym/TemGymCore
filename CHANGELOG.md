@@ -70,6 +70,9 @@ All notable changes to this project are documented here. The format follows
   batch (42 of 52 here: 2.18 to 2.00 ms per frame).
 - `render_titan_example_shot` with `skip_dark_bundles` takes one branch per frame instead of one
   per Bragg bundle when at most one bundle is lit (render 11.5 to 9.0 ms at batch 32).
+- The Titan benchmark evaluates the grating transmission through a contracted tangent rule: its
+  derivatives are formed once per frame instead of once per tangent (52-parameter render Jacobian
+  63.0 to 58.2 ms at batch 32).
 
 ## [0.2.0rc1] - 2026-12-09
 
