@@ -197,6 +197,32 @@ def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_pi
     )
 
 
+@partial(jax.custom_jvp, nondiff_argnums=(2,))
+def poly_eval(x, coeffs, exps):
+    """Evaluate polynomials ``sum_m coeffs[..., m, j] * prod_i x[n, i] ** exps[m, i]``; shape ``(..., N, J)``.
+
+    The tangent rule contracts the coefficients with the derivative of the monomials first, so a
+    tangent costs ``N * J * n_vars`` products instead of materialising a tangent of the whole
+    ``(N, n_monomials)`` basis. With many tangents (``vmap`` of ``jvp``) the contracted gradient is
+    shared between them.
+    """
+    return jnp.prod(x[:, None, :] ** exps[None, :, :], axis=2) @ coeffs
+
+
+@poly_eval.defjvp
+def _poly_eval_jvp(exps, primals, tangents):
+    x, coeffs = primals
+    dx, dcoeffs = tangents
+    phi = jnp.prod(x[:, None, :] ** exps[None, :, :], axis=2)
+    out = phi @ coeffs
+    dout = phi @ dcoeffs
+    for i in range(x.shape[1]):
+        lowered = jnp.maximum(exps - jnp.eye(x.shape[1], dtype=exps.dtype)[i], 0)
+        dphi_i = jnp.prod(x[:, None, :] ** lowered[None, :, :], axis=2) * exps[:, i]
+        dout = dout + (dphi_i @ coeffs) * dx[:, i, None]
+    return out, dout
+
+
 def render_titan_example_shot(
     m_ap,
     c_sp,
@@ -232,11 +258,10 @@ def render_titan_example_shot(
     dx0 = jnp.hstack([s_m, dt])
 
     sc_u = dx0 / jnp.array([30e-9, 30e-9, 2e-3, 2e-3])[None, :]
-    spec_pts = jnp.prod(sc_u[:, None, :] ** exps_u[None, :, :], axis=2) @ c_sp
+    spec_pts = poly_eval(sc_u, c_sp, exps_u)
     j_u_spec = m_sp @ jnp.vstack([jnp.zeros((2, 2), dtype=jnp.float64), C2_APERTURE_RADIUS_M * inv_mab])
 
     sc_l = (spec_pts - c_sp[0][None, :]) / jnp.array([25e-6, 25e-6, 3e-3, 3e-3])[None, :]
-    phi_l = jnp.prod(sc_l[:, None, :] ** exps_l[None, :, :], axis=2)
 
     b_probs = jnp.array([0.75, 0.0625, 0.0625, 0.0625, 0.0625], dtype=jnp.float64)
     sig_cx = jnp.hypot(j_u_spec[0, 0], j_u_spec[0, 1]) * du / math.sqrt(12.0)
@@ -246,8 +271,9 @@ def render_titan_example_shot(
         periodic_grating_transmission_1d(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off)
         * periodic_grating_transmission_1d(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off)
     )
-    at_cam = jnp.einsum("nm,bmj->bnj", phi_l, c_cams[:, :, :2]).reshape(-1, 2)
-    slopes_5 = jnp.einsum("nm,bmj->bnj", phi_l, c_cams[:, :, 2:])
+    cam_rays = poly_eval(sc_l, c_cams, exps_l)
+    at_cam = cam_rays[:, :, :2].reshape(-1, 2)
+    slopes_5 = cam_rays[:, :, 2:]
     valid_5 = 1.0 / (1.0 + (jnp.sum(slopes_5**2, axis=-1) / 2.25) ** 4)
     w_all = (b_probs[:, None] * trans[None, :] * valid_5).ravel()
 

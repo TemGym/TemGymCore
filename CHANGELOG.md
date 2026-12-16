@@ -29,7 +29,9 @@ All notable changes to this project are documented here. The format follows
 - `render_titan_example_shot` in that benchmark takes `stencil_half` and `skip_dark_bundles`; the
   benchmark picks the splat window from the largest spot width (5x5 instead of 9x9 here) and skips
   Bragg bundles that lie entirely off the detector. Images and Jacobians agree with the previous
-  render to 1e-14; the render runs 2.6x faster.
+  render to 1e-14; the render runs 2.6x faster. Its polynomial evaluation (`poly_eval`) has a
+  tangent rule that contracts coefficients before forming tangents, which makes the 52-parameter
+  render Jacobian another 2.5x faster.
 
 ## [0.2.0rc1] - 2026-12-09
 
