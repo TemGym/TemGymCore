@@ -373,6 +373,49 @@ def test_gpu_composed_step_maps_match_the_loop(monkeypatch):
     np.testing.assert_allclose(j_composed, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
 
 
+def _values_and_jacobian(theta0, **kwargs):
+    outputs, _ = _upper_column_outputs(**kwargs)
+    return np.asarray(jax.jit(outputs)(theta0)), np.asarray(jax.jit(jax.jacfwd(outputs))(theta0))
+
+
+def test_chunked_tangents_match_the_step_loop():
+    """``tangent_chunks`` gives the derivatives of the default; too few active tangents give NaN."""
+    theta0 = jnp.array([0.2, -0.25])
+    v_loop, j_loop = _values_and_jacobian(theta0)
+    v_chunked, j_chunked = _values_and_jacobian(theta0, tangent_chunks=(5, 2))
+    np.testing.assert_allclose(v_chunked, v_loop, rtol=1e-9, atol=1e-18)
+    np.testing.assert_allclose(j_chunked, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
+
+    # A single tangent (jvp, not jacfwd) takes the same rule.
+    outputs, _ = _upper_column_outputs(tangent_chunks=(5, 2))
+    direction = jnp.array([0.6, -0.8])
+    tangent = np.asarray(jax.jit(lambda t: jax.jvp(outputs, (t,), (direction,))[1])(theta0))
+    expected = j_loop @ np.asarray(direction)
+    np.testing.assert_allclose(tangent, expected, rtol=1e-7, atol=1e-9 * np.max(np.abs(expected)))
+
+    # Both parameters act on the source -> aperture steps; with room for one the result is NaN, not wrong.
+    _, j_overflow = _values_and_jacobian(theta0, tangent_chunks=(1, 1))
+    assert np.isnan(j_overflow).any()
+    with pytest.raises(ValueError, match="tangent_chunks"):
+        _upper_column_outputs(tangent_chunks=(4, 0))[0](theta0)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("compose_steps", [False, True])
+def test_gpu_chunked_tangents_match_the_loop(monkeypatch, compose_steps):
+    """With the GPU kernels for the values, ``tangent_chunks`` still gives the derivatives of the loop."""
+    import temgym_core.axial_map as axial_map
+
+    if not axial_map.gpu_kernel_available():
+        pytest.skip("requires a verified Pallas GPU backend (JAX_PLATFORMS=cuda)")
+    theta0 = jnp.array([0.2, -0.25])
+    v_chunked, j_chunked = _values_and_jacobian(theta0, tangent_chunks=(5, 2), compose_steps=compose_steps)
+    monkeypatch.setattr(axial_map, "gpu_kernel_available", lambda: False)  # selects the loop
+    v_loop, j_loop = _values_and_jacobian(theta0)
+    np.testing.assert_allclose(v_chunked, v_loop, rtol=1e-9, atol=1e-11 * np.max(np.abs(v_loop)))
+    np.testing.assert_allclose(j_chunked, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
+
+
 def test_fast_gaussian_splat_matches_gaussian_intensity_image():
     """Local stencil splat matches dense gaussian_intensity_image forward and in jax.grad."""
     rng = np.random.default_rng(42)

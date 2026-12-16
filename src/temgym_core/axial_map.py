@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import product
 
 import jax
@@ -451,6 +451,48 @@ def _integrate_in_one_kernel(integrate_scan, y0, h_flat, sc_flat, rate, order, t
     return unpack(integrate(pack(y0), h_flat, sc_flat))
 
 
+def _chief_trajectory(y0_arr, h_flat, sc_flat, rate, tile=32):
+    """Chief-ray states before every step and after the last, ``(n_steps + 1, n_bundles, 4)``. Values only.
+
+    Where the Pallas GPU backend works this is one kernel whose threads each carry a single ray through
+    all steps; elsewhere a scan.
+    """
+    n_bundles = y0_arr.shape[0]
+    n_steps, n_coef = h_flat.shape[0], sc_flat.shape[-1]
+    if not (jax.default_backend() != "cpu" and _plgpu is not None and gpu_kernel_available()):
+
+        def step(state, xs):
+            new = _dp5_em_step_soa(tuple(state[:, c] for c in range(4)), xs[0], xs[1], rate)
+            return jnp.stack(new, axis=-1), state
+
+        end, before = jax.lax.scan(step, y0_arr, (h_flat, sc_flat))
+        return jnp.concatenate([before, end[None]], axis=0)
+
+    n_pad = -(-n_bundles // tile) * tile
+
+    def kernel(s_ref, h_ref, sc_ref, out_ref):
+        e = pl.program_id(0) * tile + jnp.arange(tile, dtype=jnp.int32)
+
+        def body(i, st):
+            for c in range(4):
+                out_ref[i * n_pad + e, c] = st[c]
+            sc = [[sc_ref[(i * 6 + s_idx) * n_coef + c] for c in range(n_coef)] for s_idx in range(6)]
+            return _dp5_em_step_soa(st, h_ref[i], sc, rate)
+
+        st = jax.lax.fori_loop(jnp.int32(0), jnp.int32(n_steps), body, tuple(s_ref[e, c] for c in range(4)))
+        for c in range(4):
+            out_ref[n_steps * n_pad + e, c] = st[c]
+
+    flat = pl.pallas_call(
+        kernel,
+        out_shape=jax.ShapeDtypeStruct(((n_steps + 1) * n_pad, 4), jnp.float64),
+        grid=(n_pad // tile,),
+        compiler_params=_plgpu.CompilerParams(num_warps=1, num_stages=1),
+        name="em_dp5_chief",
+    )(jnp.pad(y0_arr, ((0, n_pad - n_bundles), (0, 0))), h_flat, sc_flat.reshape(-1))
+    return flat.reshape(n_steps + 1, n_pad, 4)[:, :n_bundles]
+
+
 # Length unit of the variables in which per-step maps are composed (slopes stay as they are). With the
 # caller's scales (a source half-width against a half-angle) a drift step has entries far above one,
 # and recovering the step map from its directional derivatives then loses digits to cancellation.
@@ -502,86 +544,158 @@ def _carleman_matrix(coeffs, exps_tuple):
     return jnp.stack([power(vs) for vs in variables], axis=-2)
 
 
-def _map_by_composition(map_via_loop, rate, order, dirs, pinvs, exps_tuple, y0_arr, h_flat, sc_flat, scales, tile=32):
-    """Taylor map of the whole integration as the composition of the Taylor maps of its steps.
+def _jvp_flat(fn, *args):
+    """``jax.jvp`` of a four-argument function with primals and tangents passed as eight arguments."""
+    return jax.jvp(fn, args[:4], args[4:])
+
+
+def _compose_maps(maps, scales, exps_tuple):
+    """Compose consecutive maps ``(n, B, terms, 4)`` (term 0: chief ray) into one, ``(B, terms, 4)``.
+
+    The maps take and return the composition variables (positions over ``_COMPOSITION_LENGTH_M``,
+    slopes); the result gives positions and slopes as functions of inputs scaled by ``scales``.
+    """
+    mono, _, _, _, _, unit = _carleman_tables(exps_tuple)
+    cs = jnp.asarray([_COMPOSITION_LENGTH_M, _COMPOSITION_LENGTH_M, 1.0, 1.0], dtype=jnp.float64)
+    phi = _carleman_matrix(maps[:, :, 1:, :] / cs, exps_tuple)  # (n, B, monomials, monomials)
+    while phi.shape[0] > 1:
+        n_even = phi.shape[0] // 2 * 2
+        paired = phi[1:n_even:2] @ phi[0:n_even:2]  # the later map acts on the result of the earlier one
+        phi = paired if n_even == phi.shape[0] else jnp.concatenate([paired, phi[n_even:]], axis=0)
+    to_scaled = jnp.prod((scales / cs)[None, :] ** jnp.asarray(mono, dtype=jnp.float64), axis=1)
+    poly = jnp.stack([phi[0][:, unit[c], :] * to_scaled[None, :] * cs[c] for c in range(4)], axis=-1)
+    return jnp.concatenate([maps[-1][:, :1, :], poly], axis=1)
+
+
+def _map_by_composition(rate, order, dirs, pinvs, exps_tuple, y0_arr, h_flat, sc_flat, scales):
+    """Taylor map of the whole integration as the composition of the Taylor maps of its steps. Values only.
 
     Carrying the Taylor terms through the steps one after the other is bound by the length of that
-    chain. Here only the chief rays go through it (one Pallas kernel whose state is four numbers per
-    thread). The map of every step around its chief-ray state is then expanded for all steps at once,
-    and the maps are composed by a tree of batched products of their Carleman matrices. The work after
-    the chief rays grows with bundles times steps, so this suits long integrations of few bundles.
-    Derivatives use ``map_via_loop``.
+    chain. Here only the chief rays go through it (:func:`_chief_trajectory`). The map of every step
+    around its chief-ray state is then expanded for all steps at once, and the maps are composed by a
+    tree of batched products of their Carleman matrices. The work after the chief rays grows with
+    bundles times steps, so this suits long integrations of few bundles.
     """
     n_bundles, n_dirs = y0_arr.shape[0], dirs.shape[0]
-    n_steps, n_coef = h_flat.shape[0], sc_flat.shape[-1]
-    n_pad = -(-n_bundles // tile) * tile
     mono, _, _, _, _, unit = _carleman_tables(exps_tuple)
     identity = np.zeros((mono.shape[0], 4))
     identity[list(unit), np.arange(4)] = 1.0
     recover = [jnp.asarray(pinvs[n - 1]).T for n in range(1, order + 1)]
     cs = jnp.asarray([_COMPOSITION_LENGTH_M, _COMPOSITION_LENGTH_M, 1.0, 1.0], dtype=jnp.float64)
+    chief = _chief_trajectory(y0_arr, h_flat, sc_flat, rate)
 
-    def chief_kernel(s_ref, h_ref, sc_ref, out_ref):
-        e = pl.program_id(0) * tile + jnp.arange(tile, dtype=jnp.int32)
+    zeros = jnp.zeros((n_bundles, n_dirs), dtype=jnp.float64)
+    seed = tuple(tuple(zeros + dirs[None, :, c] * cs[c] if k == 0 else zeros for k in range(order)) for c in range(4))
 
-        def body(i, st):
-            for c in range(4):
-                out_ref[i * n_pad + e, c] = st[c]
-            sc = [[sc_ref[(i * 6 + s_idx) * n_coef + c] for c in range(n_coef)] for s_idx in range(6)]
-            return _dp5_em_step_soa(st, h_ref[i], sc, rate)
+    def step_map(state, end, h, sc):
+        def increment(x, y, xp, yp):
+            # The step without its identity part, which is added exactly below: recovering the
+            # full, near-identity map would round the small terms against the ones.
+            ks = []
+            for s_idx in range(6):
+                qs = [x, y, xp, yp]
+                for j, a_ij in enumerate(DP5_A[s_idx]):
+                    qs = [qc + (h * a_ij) * kc for qc, kc in zip(qs, ks[j])]
+                ks.append(rate(*qs, sc[s_idx]))
+            return tuple(h * sum(b * k[c] for b, k in zip(DP5_B, ks) if b != 0.0) for c in range(4))
 
-        st = jax.lax.fori_loop(jnp.int32(0), jnp.int32(n_steps), body, tuple(s_ref[e, c] for c in range(4)))
-        for c in range(4):
-            out_ref[n_steps * n_pad + e, c] = st[c]
+        start = tuple(jnp.broadcast_to(state[:, c, None], (n_bundles, n_dirs)) for c in range(4))
+        _, ders = jet(increment, start, seed, factorial_scaled=False)
+        delta = [jnp.concatenate([ders[c][n] @ recover[n] for n in range(order)], axis=-1) for c in range(4)]
+        return jnp.concatenate([end[:, None, :], jnp.stack(delta, axis=-1) + identity * cs], axis=1)
 
-    @jax.custom_jvp
-    def composed(y0_a, h_all, sc_all, scales_a):
-        chief = pl.pallas_call(
-            chief_kernel,
-            out_shape=jax.ShapeDtypeStruct(((n_steps + 1) * n_pad, 4), jnp.float64),
-            grid=(n_pad // tile,),
-            compiler_params=_plgpu.CompilerParams(num_warps=1, num_stages=1),
-            name="em_dp5_chief",
-        )(jnp.pad(y0_a, ((0, n_pad - n_bundles), (0, 0))), h_all, sc_all.reshape(-1))
-        chief = chief.reshape(n_steps + 1, n_pad, 4)[:, :n_bundles]
+    with _cheap_jet_rules():
+        step_maps = jax.vmap(step_map)(chief[:-1], chief[1:], h_flat, sc_flat)  # (steps, B, terms, 4)
+    return _compose_maps(step_maps, scales, exps_tuple)
 
-        zeros = jnp.zeros((n_bundles, n_dirs), dtype=jnp.float64)
-        seed = tuple(tuple(zeros + dirs[None, :, c] * cs[c] if k == 0 else zeros for k in range(order)) for c in range(4))
 
-        def step_map(state, h, sc):
-            def increment(x, y, xp, yp):
-                # The step without its identity part, which is added exactly below: recovering the
-                # full, near-identity map would round the small terms against the ones.
-                ks = []
-                for s_idx in range(6):
-                    qs = [x, y, xp, yp]
-                    for j, a_ij in enumerate(DP5_A[s_idx]):
-                        qs = [qc + (h * a_ij) * kc for qc, kc in zip(qs, ks[j])]
-                    ks.append(rate(*qs, sc[s_idx]))
-                return tuple(h * sum(b * k[c] for b, k in zip(DP5_B, ks) if b != 0.0) for c in range(4))
+def _chunked_tangent_rule(chunk_map, rate, exps_tuple, n_chunks, n_active):
+    """Tangent rule ``(*primals, *tangents) -> (map, tangent of the map)`` over chunks of steps side by side.
 
-            start = tuple(jnp.broadcast_to(state[:, c, None], (n_bundles, n_dirs)) for c in range(4))
-            _, ders = jet(increment, start, seed, factorial_scaled=False)
-            delta = [jnp.concatenate([ders[c][n] @ recover[n] for n in range(order)], axis=-1) / cs[c] for c in range(4)]
-            return jnp.stack(delta, axis=-1) + identity  # (bundles, monomials, 4)
+    A parameter reaches a chunk of steps in two ways: directly, through the step sizes and field
+    coefficients of that chunk, and through the chief ray the chunk starts from. Few parameters act
+    directly on any one chunk. Under ``vmap`` over tangents (``jacfwd``) each chunk therefore carries
+    only the ``n_active`` tangents that are non-zero there, chosen at run time, plus four directions
+    for its starting chief ray, which all parameters share; the chunk maps and their tangents are then
+    composed. If more than ``n_active`` parameters act on a chunk, the tangents are NaN.
 
-        with _cheap_jet_rules():
-            step_maps = jax.vmap(step_map)(chief[:-1], h_all, sc_all)
-        phi = _carleman_matrix(step_maps, exps_tuple)  # (steps, bundles, monomials, monomials)
-        while phi.shape[0] > 1:
-            n_even = phi.shape[0] // 2 * 2
-            paired = phi[1:n_even:2] @ phi[0:n_even:2]  # the later step acts on the result of the earlier one
-            phi = paired if n_even == phi.shape[0] else jnp.concatenate([paired, phi[n_even:]], axis=0)
-        # Back from the composition variables to positions and slopes as functions of the scaled inputs.
-        to_scaled = jnp.prod((scales_a / cs)[None, :] ** jnp.asarray(mono, dtype=jnp.float64), axis=1)
-        poly = jnp.stack([phi[0][:, unit[c], :] * to_scaled[None, :] * cs[c] for c in range(4)], axis=-1)
-        return jnp.concatenate([chief[-1][:, None, :], poly], axis=1)
+    ``chunk_map(chiefs, h, sc, seed_scales)`` integrates a run of steps and returns ``(B, terms, 4)``.
+    """
+    cs = jnp.asarray([_COMPOSITION_LENGTH_M, _COMPOSITION_LENGTH_M, 1.0, 1.0], dtype=jnp.float64)
 
-    @composed.defjvp
-    def composed_jvp(primals, tangents):
-        return jax.jvp(map_via_loop, primals, tangents)
+    def all_tangents(chiefs, h_all, sc_all, scales, d_chiefs, dh_all, dsc_all, d_scales):
+        n_tan, n_st, n_cf = dh_all.shape[0], h_all.shape[0], sc_all.shape[-1]
+        n_ch = min(n_chunks, n_st)
+        chunk_len = -(-n_st // n_ch)
+        extra = n_ch * chunk_len - n_st  # padded with zero-length steps, which leave the rays alone
+        m = min(n_active, n_tan)
+        k_idx = np.arange(n_ch)
 
-    return composed(y0_arr, h_flat, sc_flat, scales)
+        def split_h(a):
+            return jnp.pad(a, (0, extra)).reshape(n_ch, chunk_len)
+
+        def split_sc(a, mode):
+            return jnp.pad(a, ((0, extra), (0, 0), (0, 0)), mode=mode).reshape(n_ch, chunk_len, 6, n_cf)
+
+        h_c, sc_c = split_h(h_all), split_sc(sc_all, "edge")
+        dh_c = jax.vmap(split_h)(dh_all)  # (tangents, chunks, steps)
+        dsc_c = jax.vmap(lambda a: split_sc(a, "constant"))(dsc_all)
+        starts = _chief_trajectory(chiefs, h_all, sc_all, rate)[k_idx * chunk_len]
+
+        active = ((jnp.abs(dh_c).max(axis=2) > 0) | (jnp.abs(dsc_c).max(axis=(2, 3, 4)) > 0)).T  # (chunks, tangents)
+        chosen = jnp.argsort(~active, axis=1, stable=True)[:, :m]  # active ones first
+        chosen_active = jnp.take_along_axis(active, chosen, axis=1)
+        overflow = jnp.max(jnp.sum(active, axis=1)) > m
+        dh_sel = dh_c[chosen, k_idx[:, None]]  # (chunks, m, steps)
+        dsc_sel = dsc_c[chosen, k_idx[:, None]]
+
+        def per_chunk(c0, hh, ss, dhs, dscs):
+            t_c = jnp.concatenate(
+                [jnp.broadcast_to(jnp.eye(4, dtype=c0.dtype)[:, None, :], (4, *c0.shape)), jnp.zeros((m, *c0.shape), c0.dtype)]
+            )
+            t_h = jnp.concatenate([jnp.zeros((4, *hh.shape), hh.dtype), dhs])
+            t_s = jnp.concatenate([jnp.zeros((4, *ss.shape), ss.dtype), dscs])
+            prim, tan = jax.vmap(
+                lambda a, b, c: jax.jvp(lambda x, y, z: chunk_map(x, y, z, cs), (c0, hh, ss), (a, b, c))
+            )(t_c, t_h, t_s)
+            return prim[0], tan[:4], tan[4:]
+
+        # base (chunks, B, terms, 4); its sensitivity to the starting chief ray (chunks, 4, B, terms, 4)
+        # and to the chosen parameters (chunks, m, B, terms, 4).
+        base, sens, d_sel = jax.vmap(per_chunk)(starts, h_c, sc_c, dh_sel, dsc_sel)
+        d_sel = d_sel * chosen_active[:, :, None, None, None]
+        d_base = jnp.zeros((n_ch, n_tan, *base.shape[1:]), base.dtype).at[k_idx[:, None], chosen].add(d_sel)
+
+        # The chief ray a chunk starts from is the end of the previous chunk (term 0 of its map).
+        delta, d_maps = d_chiefs, []
+        for k in range(n_ch):
+            d_k = d_base[k] + jnp.einsum("jbtc,nbj->nbtc", sens[k], delta)
+            d_maps.append(d_k)
+            delta = d_k[:, :, 0, :]
+        d_maps = jnp.stack(d_maps, axis=1)  # (tangents, chunks, B, terms, 4)
+
+        prim, tan = jax.vmap(
+            lambda dm, dsca: jax.jvp(lambda mp, sca: _compose_maps(mp, sca, exps_tuple), (base, scales), (dm, dsca))
+        )(d_maps, d_scales)
+        return prim[0], jnp.where(overflow, jnp.nan, tan)
+
+    @jax.custom_batching.custom_vmap
+    def rule(chiefs, h_all, sc_all, scales, d_chiefs, dh_all, dsc_all, d_scales):
+        prim, tan = all_tangents(chiefs, h_all, sc_all, scales, d_chiefs[None], dh_all[None], dsc_all[None], d_scales[None])
+        return prim, tan[0]
+
+    @rule.def_vmap
+    def rule_vmap(axis_size, in_batched, *args):
+        if any(in_batched[:4]):
+            # The primals are batched as well (not the jacfwd pattern): one tangent per element.
+            out = jax.vmap(
+                lambda *a: all_tangents(*a[:4], *(t[None] for t in a[4:])), in_axes=[0 if b else None for b in in_batched]
+            )(*args)
+            return (out[0], out[1][:, 0]), (True, True)
+        tangents = [t if b else jnp.broadcast_to(t, (axis_size, *t.shape)) for t, b in zip(args[4:], in_batched[4:])]
+        return all_tangents(*args[:4], *tangents), (False, True)
+
+    return rule
 
 
 def section_ray_map(
@@ -829,6 +943,7 @@ def em_multi_ray_map(
     drift_unenergised: bool = False,
     n_dirs: int | None = None,
     compose_steps: bool = False,
+    tangent_chunks: tuple[int, int] | None = None,
 ) -> jnp.ndarray:
     """Expand ``B`` chief rays ``y0_chiefs`` (shape ``(B, 4)``) across ``[z_start, z_end]`` simultaneously.
 
@@ -868,8 +983,22 @@ def em_multi_ray_map(
         on the number of bundles, whereas the work here grows with bundles times steps, including any
         batch added by an outer ``vmap``, which this function cannot see. So it is for long
         integrations of few bundles; measure before using it on many.
+    tangent_chunks : (int, int), optional
+        ``(n_chunks, n_active)``: how first derivatives are taken. By default every tangent is carried
+        through all steps one after the other. With this the steps are split into ``n_chunks`` chunks
+        that are integrated side by side and whose maps are then composed. A parameter acts on a chunk
+        directly, through the step sizes and field coefficients there, or through the chief ray the
+        chunk starts from; under ``jacfwd`` each chunk carries only the ``n_active`` tangents that act
+        on it directly (chosen at run time) plus four chief-ray directions shared by all parameters.
+        The derivatives agree with the default to rounding (about 1e-12 of the largest entry measured).
+        **If more than** ``n_active`` **parameters act on one chunk the derivatives are NaN**, never
+        silently wrong: raise ``n_active`` or ``n_chunks`` then. More chunks shorten the chain of
+        steps and need fewer active tangents each, but multiply the work per step; what is fastest
+        depends on the column and the batch, so measure. First derivatives in forward mode only.
     """
     require_x64("em_multi_ray_map")
+    if tangent_chunks is not None and not (len(tangent_chunks) == 2 and min(tangent_chunks) >= 1):
+        raise ValueError(f"tangent_chunks={tangent_chunks!r} must be (n_chunks, n_active), both at least 1")
     if n_dirs is not None and n_dirs < math.comb(order + 3, 3):
         raise ValueError(f"n_dirs={n_dirs} is below the {math.comb(order + 3, 3)} needed at order {order}")
     dirs, pinvs, exps_tuple, _ = jet_basis(order=order, n_dirs=n_dirs)
@@ -942,8 +1071,6 @@ def em_multi_ray_map(
         )
         return chiefs, d_init
 
-    y0 = initial_state(y0_arr, scales)
-
     def stage_coeffs(z0_s, h, act):
         return jax.vmap(
             lambda z: axial_em_coeffs(
@@ -1011,19 +1138,38 @@ def em_multi_ray_map(
             axis=1,
         )
 
-    # Values come from hand-written kernels where the Pallas GPU backend works; derivatives, the CPU
-    # and any other backend use the loop.
-    if soa and _plgpu is not None and gpu_kernel_available():
+    # Values come from hand-written kernels where the Pallas GPU backend works; the CPU and any other
+    # backend use the loop. Derivatives use the loop, or the chunked rule with ``tangent_chunks``.
+    kernels = soa and _plgpu is not None and gpu_kernel_available()
+
+    def map_via_loop(chiefs, h_all, sc_all, scales_a):
+        return coefficients(integrate_scan(initial_state(chiefs, scales_a), h_all, sc_all))
+
+    def map_via_kernels(chiefs, h_all, sc_all, scales_a):
         if compose_steps:
+            return _map_by_composition(rate_soa, order, dirs_j, pinvs, exps_tuple, chiefs, h_all, sc_all, scales_a)
+        state = initial_state(chiefs, scales_a)
+        return coefficients(_integrate_in_one_kernel(integrate_scan, state, h_all, sc_all, rate_soa, order))
 
-            def map_via_loop(chiefs, h_all, sc_all, scales_a):
-                return coefficients(integrate_scan(initial_state(chiefs, scales_a), h_all, sc_all))
+    if tangent_chunks is None and not (kernels and compose_steps):
+        if kernels:
+            return map_via_kernels(y0_arr, h_flat, sc_flat, scales)  # has its own tangent rule (the loop)
+        return map_via_loop(y0_arr, h_flat, sc_flat, scales)
 
-            return _map_by_composition(
-                map_via_loop, rate_soa, order, dirs_j, pinvs, exps_tuple, y0_arr, h_flat, sc_flat, scales
-            )
-        return coefficients(_integrate_in_one_kernel(integrate_scan, y0, h_flat, sc_flat, rate_soa, order))
-    return coefficients(integrate_scan(y0, h_flat, sc_flat))
+    if tangent_chunks is None:
+        tangent_rule = partial(_jvp_flat, map_via_loop)
+    else:
+        tangent_rule = _chunked_tangent_rule(map_via_loop, rate_soa, exps_tuple, *tangent_chunks)
+
+    @jax.custom_jvp
+    def ray_map(chiefs, h_all, sc_all, scales_a):
+        return (map_via_kernels if kernels else map_via_loop)(chiefs, h_all, sc_all, scales_a)
+
+    @ray_map.defjvp
+    def ray_map_jvp(primals, tangents):
+        return tangent_rule(*primals, *tangents)
+
+    return ray_map(y0_arr, h_flat, sc_flat, scales)
 
 
 def aperture_pupil_and_specimen_map(
@@ -1049,12 +1195,14 @@ def aperture_pupil_and_specimen_map(
     drift_unenergised: bool = False,
     compose_steps: bool = False,
     n_dirs_specimen: int | None = None,
+    tangent_chunks: tuple[int, int] | None = None,
 ):
     """Expand source -> limiting aperture -> specimen and return ``(log_omega, m_ap, c_sp, m_sp)``.
 
     ``n_steps_aperture`` / ``n_steps_specimen`` and ``drift_unenergised`` are forwarded as ``n_steps`` /
     ``drift_unenergised`` to the source -> aperture and source -> specimen :func:`em_multi_ray_map` calls,
-    ``compose_steps`` to both, and ``n_dirs_specimen`` as ``n_dirs`` to the source -> specimen call.
+    ``compose_steps`` and ``tangent_chunks`` to both, and ``n_dirs_specimen`` as ``n_dirs`` to the
+    source -> specimen call.
     """
     ap_scales = jnp.array([source_half_width, source_half_width, 1e-4, 1e-4], dtype=jnp.float64)
     c_ap = em_multi_ray_map(
@@ -1077,6 +1225,7 @@ def aperture_pupil_and_specimen_map(
         n_steps=n_steps_aperture,
         drift_unenergised=drift_unenergised,
         compose_steps=compose_steps,
+        tangent_chunks=tangent_chunks,
     )[0]
     fidx1 = jnp.asarray(first_degree_indices(1))
     ref_ap = c_ap[0]
@@ -1109,6 +1258,7 @@ def aperture_pupil_and_specimen_map(
         drift_unenergised=drift_unenergised,
         compose_steps=compose_steps,
         n_dirs=n_dirs_specimen,
+        tangent_chunks=tangent_chunks,
     )[0]
     fidx_u = jnp.asarray(first_degree_indices(order_upper))
     m_sp = c_sp[fidx_u].T / sp_scales[None, :]
@@ -1138,6 +1288,7 @@ def tilted_bundle_ray_maps(
     drift_unenergised: bool = False,
     n_dirs: int | None = None,
     compose_steps: bool = False,
+    tangent_chunks: tuple[int, int] | None = None,
 ) -> jnp.ndarray:
     """Expand ``B`` local Taylor maps around ``y0_base`` tilted by arbitrary angular kicks ``slope_kicks_xy``.
 
@@ -1184,6 +1335,7 @@ def tilted_bundle_ray_maps(
         drift_unenergised=drift_unenergised,
         n_dirs=n_dirs,
         compose_steps=compose_steps,
+        tangent_chunks=tangent_chunks,
     )
 
 

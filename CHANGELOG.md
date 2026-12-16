@@ -26,6 +26,13 @@ All notable changes to this project are documented here. The format follows
   without that backend are unaffected.
 - `aperture_pupil_and_specimen_map` takes `n_dirs_specimen`, forwarded as `n_dirs` to its
   source -> specimen map.
+- `em_multi_ray_map`, `tilted_bundle_ray_maps` and `aperture_pupil_and_specimen_map` take
+  `tangent_chunks=(n_chunks, n_active)` for first derivatives in forward mode. The integrator steps
+  are split into chunks that are integrated side by side and composed; under `jacfwd` each chunk
+  carries only the `n_active` tangents that act on it directly, chosen at run time, plus four
+  chief-ray directions shared by all parameters. Derivatives agree with the default to about 1e-12
+  of the largest entry. If more than `n_active` parameters act on one chunk the derivatives are
+  NaN rather than wrong.
 
 ### Changed
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the
