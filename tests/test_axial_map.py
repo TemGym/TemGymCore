@@ -270,6 +270,26 @@ def test_gpu_struct_of_arrays_step_matches_array_of_structs(monkeypatch):
     np.testing.assert_allclose(j_soa, j_aos, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_aos)))
 
 
+@pytest.mark.gpu
+def test_gpu_one_kernel_integration_matches_the_loop(monkeypatch):
+    """Where the Pallas GPU backend works, values come from one hand-written kernel; same numbers as the loop."""
+    import temgym_core.axial_map as axial_map
+
+    if not axial_map.gpu_kernel_available():
+        pytest.skip("requires a verified Pallas GPU backend (JAX_PLATFORMS=cuda)")
+    theta0 = jnp.array([0.2, -0.25])
+
+    def values_and_jacobian():
+        outputs, _ = _upper_column_outputs()
+        return np.asarray(jax.jit(outputs)(theta0)), np.asarray(jax.jit(jax.jacfwd(outputs))(theta0))
+
+    v_kernel, j_kernel = values_and_jacobian()
+    monkeypatch.setattr(axial_map, "gpu_kernel_available", lambda: False)  # selects the loop
+    v_loop, j_loop = values_and_jacobian()
+    np.testing.assert_allclose(v_kernel, v_loop, rtol=1e-9, atol=1e-18)
+    np.testing.assert_allclose(j_kernel, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
+
+
 def test_fast_gaussian_splat_matches_gaussian_intensity_image():
     """Local stencil splat matches dense gaussian_intensity_image forward and in jax.grad."""
     rng = np.random.default_rng(42)

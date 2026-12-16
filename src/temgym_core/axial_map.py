@@ -27,11 +27,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax.experimental import jet as _jet_module
+from jax.experimental import pallas as pl
 from jax.experimental.jet import jet
+
+try:
+    from jax.experimental.pallas import triton as _plgpu
+except ImportError:  # pragma: no cover
+    _plgpu = None
 
 from .config import require_x64
 from .constants import ELECTRON_MASS, ELEMENTARY_CHARGE, SPEED_OF_LIGHT
-from .evaluate import normal_interval_probability
+from .evaluate import gpu_kernel_available, normal_interval_probability
 from .ray_map import RayMap
 
 EPS_REL = ELEMENTARY_CHARGE / (2.0 * ELECTRON_MASS * SPEED_OF_LIGHT**2)
@@ -378,6 +384,71 @@ def _dp5_em_step_soa(q, h, stage_coeffs, rate=_slope_rate_em_soa):
             qs = [qc + (h * a_ij) * kc for qc, kc in zip(qs, ks[j])]
         ks.append(rate(*qs, stage_coeffs[s_idx]))
     return tuple(q[c] + h * sum(b * k[c] for b, k in zip(DP5_B, ks) if b != 0.0) for c in range(4))
+
+
+def _integrate_in_one_kernel(integrate_scan, y0, h_flat, sc_flat, rate, order, tile: int = 32):
+    """Run every integrator step inside one Pallas (Triton) kernel; derivatives use ``integrate_scan``.
+
+    As an XLA loop the integration launches about fifteen kernels per step and stores the ray state
+    between them. Here each GPU thread carries one (bundle, jet direction) pair through all steps in
+    registers and only reads the per-step field coefficients. Differentiating goes through
+    ``integrate_scan`` instead: a tangent kernel has to repeat the reference computation for every
+    tangent, which measured slower than the loop.
+    """
+    p_init, d_init = y0
+    shape = p_init[0].shape
+    n_comp = 4 * (order + 1)
+    n_el = p_init[0].size
+    n_pad = -(-n_el // tile) * tile
+    n_steps = h_flat.shape[0]
+    n_coef = sc_flat.shape[-1]
+
+    def pack(y):
+        prim, ders = y
+        return jnp.stack([pc.reshape(-1) for pc in prim] + [dk.reshape(-1) for dc in ders for dk in dc], axis=1)
+
+    def unpack(flat):
+        prim = tuple(flat[:, c].reshape(shape) for c in range(4))
+        ders = tuple(tuple(flat[:, 4 + c * order + k].reshape(shape) for k in range(order)) for c in range(4))
+        return prim, ders
+
+    def kernel(s_ref, h_ref, sc_ref, out_ref):
+        e = pl.program_id(0) * tile + jnp.arange(tile, dtype=jnp.int32)
+        st0 = tuple(s_ref[e, c] for c in range(n_comp))
+
+        def body(i, st):
+            h = h_ref[i]
+            sc = [[sc_ref[(i * 6 + s_idx) * n_coef + c] for c in range(n_coef)] for s_idx in range(6)]
+            ders = tuple(tuple(st[4 + c * order + k] for k in range(order)) for c in range(4))
+            vals, d_outs = jet(
+                lambda x, y, xp, yp: _dp5_em_step_soa((x, y, xp, yp), h, sc, rate), st[:4], ders, factorial_scaled=False
+            )
+            return tuple(vals) + tuple(dk for dc in d_outs for dk in dc)
+
+        with _cheap_jet_rules():
+            st = jax.lax.fori_loop(jnp.int32(0), jnp.int32(n_steps), body, st0)
+        for c in range(n_comp):
+            out_ref[e, c] = st[c]
+
+    @jax.custom_jvp
+    def integrate(state, h_all, sc_all):
+        padded = jnp.pad(state, ((0, n_pad - n_el), (0, 0)))
+        return pl.pallas_call(
+            kernel,
+            out_shape=jax.ShapeDtypeStruct((n_pad, n_comp), jnp.float64),
+            grid=(n_pad // tile,),
+            compiler_params=_plgpu.CompilerParams(num_warps=1, num_stages=1),
+            name="em_dp5_scan",
+        )(padded, h_all, sc_all.reshape(-1))[:n_el]
+
+    @integrate.defjvp
+    def integrate_jvp(primals, tangents):
+        def via_scan(state, h_all, sc_all):
+            return pack(integrate_scan(unpack(state), h_all, sc_all))
+
+        return jax.jvp(via_scan, primals, tangents)
+
+    return unpack(integrate(pack(y0), h_flat, sc_flat))
 
 
 def section_ray_map(
@@ -775,8 +846,16 @@ def em_multi_ray_map(
         d_next = jnp.stack(d_outs, axis=1).reshape(n_bundles, n_dirs, order, 4)
         return (p_next, d_next), None
 
-    with _cheap_jet_rules():
-        (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (h_flat, sc_flat))
+    def integrate_scan(y_init, h_all, sc_all):
+        with _cheap_jet_rules():
+            return jax.lax.scan(step_fn, y_init, (h_all, sc_all))[0]
+
+    # Values come from one hand-written kernel where the Pallas GPU backend works; derivatives, the CPU
+    # and any other backend use the loop.
+    if soa and _plgpu is not None and gpu_kernel_available():
+        prim_end, ders_end = _integrate_in_one_kernel(integrate_scan, y0, h_flat, sc_flat, rate_soa, order)
+    else:
+        prim_end, ders_end = integrate_scan(y0, h_flat, sc_flat)
     if soa:
         prim_end = jnp.stack([pc[:, 0] for pc in prim_end], axis=-1)
         ders_end = jnp.stack([jnp.stack(dc, axis=-1) for dc in ders_end], axis=-1)
