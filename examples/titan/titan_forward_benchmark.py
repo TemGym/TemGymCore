@@ -453,10 +453,19 @@ def main():
         # One bundle over 900 steps: composing per-step maps beats carrying the Taylor terms through
         # them up to a batch of about 130 settings on a GH200. The lower column has five bundles over
         # 200 steps and is faster with the default beyond about 10 settings.
+        # Jacobians: steps in chunks side by side, each carrying only the parameters that act on it
+        # (tangent_chunks = chunks, active tangents per chunk). The upper column is bound by its chain of
+        # steps and wants many chunks; the lower one by the amount of tangent arithmetic and wants few.
+        # One more active tangent than these settings need; too few would give NaN, checked below.
         upper_kw = dict(
-            n_steps_aperture=n_ap, n_steps_specimen=n_sp, drift_unenergised=True, compose_steps=True, n_dirs_specimen=20
+            n_steps_aperture=n_ap,
+            n_steps_specimen=n_sp,
+            drift_unenergised=True,
+            compose_steps=True,
+            n_dirs_specimen=20,
+            tangent_chunks=(16, 14),
         )
-        lower_kw = dict(n_steps=n_cam, drift_unenergised=True, n_dirs=20)
+        lower_kw = dict(n_steps=n_cam, drift_unenergised=True, n_dirs=20, tangent_chunks=(4, 15))
         upper_active, lower_active = UPPER_ACTIVE_PARAMS, LOWER_ACTIVE_PARAMS
         print(
             f"Step budgets: source->aperture {n_ap}, source->specimen {n_sp}, specimen->camera {n_cam} | "
@@ -478,6 +487,8 @@ def main():
         f"[Stage 1A Upper 52p Jacfwd] compile={tc_uj:6.2f}s | warm={tw_uj*1e3:7.2f} ms "
         f"({tw_uj/n_batch*1e3:6.3f} ms/setting)"
     )
+    if not all(bool(jnp.all(jnp.isfinite(a))) for a in (jm_ap_b, jc_sp_b, jm_sp_b)):
+        raise SystemExit("upper-column Jacobian is not finite: raise n_active in upper_kw['tangent_chunks']")
 
     y_spec0_b = c_sp_b[:, 0, :]
     c_cams_b, tc_lf, tw_lf = _time_fn(lower_batch, u52, excs_j, defls_j, signs_j, y_spec0_b)
@@ -493,6 +504,8 @@ def main():
         f"[Stage 1B Lower 52p Jacfwd] compile={tc_lj:6.2f}s | warm={tw_lj*1e3:7.2f} ms "
         f"({tw_lj/n_batch*1e3:6.3f} ms/setting)"
     )
+    if not bool(jnp.all(jnp.isfinite(jc_cams_b))):
+        raise SystemExit("lower-column Jacobian is not finite: raise n_active in lower_kw['tangent_chunks']")
 
     # Stage 2: 64x64 CrossGrating + 5-spot Bragg detector rendering (stencil vs gemm)
     u_all, s_all, base_w, du = aperture_source_quadrature(args.ap_points, 2)

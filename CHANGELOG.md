@@ -63,6 +63,8 @@ All notable changes to this project are documented here. The format follows
   batch 32 on a GH200 (18.0 to 6.6 ms), ahead of the default up to a batch of about 130.
   It also recovers the source -> specimen map from 20 instead of 28 jet directions (upper
   52-parameter Jacobian 127 to 119 ms).
+- The Titan benchmark takes both column Jacobians with `tangent_chunks` (upper 119 to 48 ms, lower
+  86 to 46 ms at batch 32 on a GH200) and stops if a Jacobian is not finite.
 
 ## [0.2.0rc1] - 2026-12-09
 
