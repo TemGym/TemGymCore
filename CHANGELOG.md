@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
   un-energised lenses and deflectors as field-free. `aperture_pupil_and_specimen_map` takes
   `n_steps_aperture` and `n_steps_specimen`. `em_step_budget` returns the step count that
   reproduces the default mesh without its wasted steps. Without these arguments nothing changes.
+- `em_multi_ray_map` and `tilted_bundle_ray_maps` take `n_dirs`, the number of Taylor-jet
+  directions the map is recovered from. The default oversamples (28 at third order); the minimum of
+  20 gives the same map up to rounding at proportionally lower cost. The Titan benchmark uses 20 for
+  the lower column.
 
 ### Changed
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the

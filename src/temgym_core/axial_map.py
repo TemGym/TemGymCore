@@ -603,6 +603,7 @@ def em_multi_ray_map(
     deflector_fringe_m: float = 0.002,
     n_steps: int | None = None,
     drift_unenergised: bool = False,
+    n_dirs: int | None = None,
 ) -> jnp.ndarray:
     """Expand ``B`` chief rays ``y0_chiefs`` (shape ``(B, 4)``) across ``[z_start, z_end]`` simultaneously.
 
@@ -626,9 +627,17 @@ def em_multi_ray_map(
         a derivative with respect to the peak field of such an element is then integrated on the
         single-step drift mesh and can be wrong at the percent level, so leave this off when
         differentiating through an excitation at zero.
+    n_dirs : int, optional
+        Number of Taylor-jet directions the map is recovered from. By default :func:`jet_basis`
+        oversamples (28 directions for the 20 third-degree monomials) and fits by least squares.
+        Any value down to ``comb(order + 3, 3)``, where the fit is exactly determined, gives the same
+        map up to rounding at proportionally lower cost; the recovery matrices are then somewhat worse
+        conditioned (about 4e2 instead of 4e1 at order 3 with the minimum of 20).
     """
     require_x64("em_multi_ray_map")
-    dirs, pinvs, _, _ = jet_basis(order=order)
+    if n_dirs is not None and n_dirs < math.comb(order + 3, 3):
+        raise ValueError(f"n_dirs={n_dirs} is below the {math.comb(order + 3, 3)} needed at order {order}")
+    dirs, pinvs, _, _ = jet_basis(order=order, n_dirs=n_dirs)
     n_dirs = dirs.shape[0]
     y0_arr = jnp.asarray(y0_chiefs, dtype=jnp.float64)
     n_bundles = y0_arr.shape[0]
@@ -862,6 +871,7 @@ def tilted_bundle_ray_maps(
     deflector_fringe_m: float = 0.002,
     n_steps: int | None = None,
     drift_unenergised: bool = False,
+    n_dirs: int | None = None,
 ) -> jnp.ndarray:
     """Expand ``B`` local Taylor maps around ``y0_base`` tilted by arbitrary angular kicks ``slope_kicks_xy``.
 
@@ -875,6 +885,8 @@ def tilted_bundle_ray_maps(
         expands a single bundle at ``y0_base``.
     n_steps, drift_unenergised
         Forwarded to :func:`em_multi_ray_map`; see there and :func:`em_step_budget`.
+    n_dirs : int, optional
+        Number of Taylor-jet directions; see :func:`em_multi_ray_map`.
     """
     base = jnp.asarray(y0_base, dtype=jnp.float64)
     if slope_kicks_xy is None:
@@ -904,6 +916,7 @@ def tilted_bundle_ray_maps(
         deflector_fringe_m=deflector_fringe_m,
         n_steps=n_steps,
         drift_unenergised=drift_unenergised,
+        n_dirs=n_dirs,
     )
 
 

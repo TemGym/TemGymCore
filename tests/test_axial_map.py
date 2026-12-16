@@ -15,6 +15,7 @@ from temgym_core.axial_map import (
     deflector_fields_T,
     em_step_budget,
     fast_gaussian_splat,
+    jet_basis,
     periodic_grating_transmission_1d,
     section_ray_map,
     tilted_bundle_ray_maps,
@@ -225,6 +226,30 @@ def test_step_budget_with_electrostatic_section():
     reference = np.asarray(jax.jit(outputs)(theta0))
     budgeted, _ = _upper_column_outputs(n_steps_aperture=n_aperture, n_steps_specimen=n_specimen)
     np.testing.assert_allclose(np.asarray(jax.jit(budgeted)(theta0)), reference, rtol=1e-9, atol=1e-18)
+
+
+def test_minimum_jet_directions_recover_the_same_map():
+    """``n_dirs`` at the exactly determined minimum gives the map of the oversampled default."""
+    lz = jnp.array([0.74, 1.15, 1.28])
+    lhw = jnp.array([6e-3, 5e-3, 5e-3])
+    lpeak = jnp.array([0.06, 0.12, 0.32])
+    dz = jnp.array([0.96])
+    dbxy = deflector_fields_T(jnp.array([[0.3, -0.2]]), jnp.full(1, 1e-4), jnp.zeros(1))
+    y0 = jnp.array([2e-6, -1e-6, 4e-5, -2e-5])
+    kicks = jnp.array([[0.0, 0.0], [8e-3, -3e-3]])
+
+    def maps(**kwargs):
+        return np.asarray(
+            tilted_bundle_ray_maps(0.70, 1.60, lz, lhw, lpeak, dz, dbxy, y0, kicks, order=3, steps_per_piece=4, **kwargs)
+        )
+
+    reference, minimal = maps(), maps(n_dirs=20)
+    degree = np.asarray(jet_basis(3)[3]).sum(axis=1)
+    for d in range(4):  # coefficients of one degree share a scale; compare against the largest of them
+        scale = np.max(np.abs(reference[:, degree == d]))
+        np.testing.assert_allclose(minimal[:, degree == d] / scale, reference[:, degree == d] / scale, rtol=0, atol=1e-11)
+    with pytest.raises(ValueError, match="n_dirs"):
+        maps(n_dirs=19)
 
 
 @pytest.mark.gpu

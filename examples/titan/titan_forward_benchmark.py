@@ -414,7 +414,7 @@ def main():
     else:
         n_ap, n_sp, n_cam = step_budgets(u52, excs_j, defls_j, signs_j)
         upper_kw = dict(n_steps_aperture=n_ap, n_steps_specimen=n_sp, drift_unenergised=True)
-        lower_kw = dict(n_steps=n_cam, drift_unenergised=True)
+        lower_kw = dict(n_steps=n_cam, drift_unenergised=True, n_dirs=20)
         upper_active, lower_active = UPPER_ACTIVE_PARAMS, LOWER_ACTIVE_PARAMS
         print(
             f"Step budgets: source->aperture {n_ap}, source->specimen {n_sp}, specimen->camera {n_cam} | "
