@@ -54,6 +54,8 @@ All notable changes to this project are documented here. The format follows
   form no tangents, and the two grating-transmission factors stay in separate GPU kernels.
 - The Titan benchmark builds the upper-column map with `compose_steps`: 2.7x faster forward at
   batch 32 on a GH200 (18.0 to 6.6 ms), ahead of the default up to a batch of about 130.
+  It also recovers the source -> specimen map from 20 instead of 28 jet directions (upper
+  52-parameter Jacobian 127 to 119 ms).
 
 ## [0.2.0rc1] - 2026-12-09
 

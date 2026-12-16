@@ -453,7 +453,9 @@ def main():
         # One bundle over 900 steps: composing per-step maps beats carrying the Taylor terms through
         # them up to a batch of about 130 settings on a GH200. The lower column has five bundles over
         # 200 steps and is faster with the default beyond about 10 settings.
-        upper_kw = dict(n_steps_aperture=n_ap, n_steps_specimen=n_sp, drift_unenergised=True, compose_steps=True)
+        upper_kw = dict(
+            n_steps_aperture=n_ap, n_steps_specimen=n_sp, drift_unenergised=True, compose_steps=True, n_dirs_specimen=20
+        )
         lower_kw = dict(n_steps=n_cam, drift_unenergised=True, n_dirs=20)
         upper_active, lower_active = UPPER_ACTIVE_PARAMS, LOWER_ACTIVE_PARAMS
         print(
