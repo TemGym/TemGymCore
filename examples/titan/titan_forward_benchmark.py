@@ -197,30 +197,51 @@ def lower_one(u52, exc9, defl5, signs9, y_spec0, *, order: int = 3, steps_per_pi
     )
 
 
-@partial(jax.custom_jvp, nondiff_argnums=(2,))
-def poly_eval(x, coeffs, exps):
-    """Evaluate polynomials ``sum_m coeffs[..., m, j] * prod_i x[n, i] ** exps[m, i]``; shape ``(..., N, J)``.
+def monomial_basis(x, exps):
+    """Monomials ``prod_i x[n, i] ** exps[m, i]`` and their gradient; shapes ``(N, M)`` and ``(n_vars, N, M)``.
 
-    The tangent rule contracts the coefficients with the derivative of the monomials first, so a
-    tangent costs ``N * J * n_vars`` products instead of materialising a tangent of the whole
-    ``(N, n_monomials)`` basis. With many tangents (``vmap`` of ``jvp``) the contracted gradient is
-    shared between them.
+    ``exps`` must be concrete. Powers are built by repeated multiplication and looked up, which is far
+    cheaper on a GPU than one floating-point ``pow`` per beamlet, monomial and variable.
     """
-    return jnp.prod(x[:, None, :] ** exps[None, :, :], axis=2) @ coeffs
+    exps = np.asarray(exps)
+    n_vars = exps.shape[1]
+    powers = [jnp.ones_like(x), x]
+    for _ in range(2, int(exps.max()) + 1):
+        powers.append(powers[-1] * x)
+    table = jnp.stack(powers)  # (degree + 1, N, n_vars)
+    factors = [table[exps[:, i], :, i].T for i in range(n_vars)]  # each (N, M)
+    lowered = [table[np.maximum(exps[:, i] - 1, 0), :, i].T * exps[:, i] for i in range(n_vars)]
+    phi = math.prod(factors[1:], start=factors[0])
+    dphi = jnp.stack(
+        [math.prod((f for k, f in enumerate(factors) if k != i), start=lowered[i]) for i in range(n_vars)]
+    )
+    return phi, dphi
 
 
-@poly_eval.defjvp
-def _poly_eval_jvp(exps, primals, tangents):
-    x, coeffs = primals
-    dx, dcoeffs = tangents
-    phi = jnp.prod(x[:, None, :] ** exps[None, :, :], axis=2)
-    out = phi @ coeffs
+@jax.custom_jvp
+def poly_from_basis(x, coeffs, phi, dphi):
+    """Polynomials ``phi @ coeffs`` of shape ``(..., N, J)``, with ``phi, dphi = monomial_basis(x, exps)``.
+
+    ``x`` is passed only to receive tangents. The tangent rule contracts the coefficients with the
+    monomial gradient first, so a tangent costs ``N * J * n_vars`` products instead of materialising a
+    tangent of the whole ``(N, n_monomials)`` basis, and the basis itself is shared by every call.
+    """
+    return phi @ coeffs
+
+
+@poly_from_basis.defjvp
+def _poly_from_basis_jvp(primals, tangents):
+    x, coeffs, phi, dphi = primals
+    dx, dcoeffs = tangents[:2]  # the basis is a function of a gradient-free copy of x
     dout = phi @ dcoeffs
     for i in range(x.shape[1]):
-        lowered = jnp.maximum(exps - jnp.eye(x.shape[1], dtype=exps.dtype)[i], 0)
-        dphi_i = jnp.prod(x[:, None, :] ** lowered[None, :, :], axis=2) * exps[:, i]
-        dout = dout + (dphi_i @ coeffs) * dx[:, i, None]
-    return out, dout
+        dout = dout + (dphi[i] @ coeffs) * dx[:, i, None]
+    return phi @ coeffs, dout
+
+
+def poly_eval(x, coeffs, exps):
+    """Evaluate polynomials ``sum_m coeffs[..., m, j] * prod_i x[n, i] ** exps[m, i]``; shape ``(..., N, J)``."""
+    return poly_from_basis(x, coeffs, *monomial_basis(jax.lax.stop_gradient(x), exps))
 
 
 def render_titan_example_shot(
@@ -267,44 +288,60 @@ def render_titan_example_shot(
     sig_cx = jnp.hypot(j_u_spec[0, 0], j_u_spec[0, 1]) * du / math.sqrt(12.0)
     sig_cy = jnp.hypot(j_u_spec[1, 0], j_u_spec[1, 1]) * du / math.sqrt(12.0)
     g_off = 0.5 * 1.35 * 463e-9
-    trans = base_w * (
-        periodic_grating_transmission_1d(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off)
-        * periodic_grating_transmission_1d(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off)
+    # Each 1D transmission is a long expression (20 erf per beamlet). Compiled into one GPU kernel
+    # together, the two run several times slower than as two kernels, so keep the compiler from merging them.
+    trans_x, trans_y = jax.lax.optimization_barrier(
+        (
+            periodic_grating_transmission_1d(spec_pts[:, 0], sig_cx, 463e-9, 0.65, g_off),
+            periodic_grating_transmission_1d(spec_pts[:, 1], sig_cy, 463e-9, 0.65, g_off),
+        )
     )
-    cam_rays = poly_eval(sc_l, c_cams, exps_l)
-    at_cam = cam_rays[:, :, :2].reshape(-1, 2)
-    slopes_5 = cam_rays[:, :, 2:]
-    valid_5 = 1.0 / (1.0 + (jnp.sum(slopes_5**2, axis=-1) / 2.25) ** 4)
-    w_all = (b_probs[:, None] * trans[None, :] * valid_5).ravel()
-
+    trans = base_w * (trans_x * trans_y)
     m_cam0 = c_cams[0, fidx_l, :2].T / jnp.array([25e-6, 25e-6, 3e-3, 3e-3])[None, :]
-    centres = jnp.column_stack((at_cam[:, 0], -at_cam[:, 1])) / pixel_size_m - offset_px
     spot_var = jnp.maximum(jnp.sum(((m_cam0 @ (j_u_spec * du)) / pixel_size_m) ** 2) / 24.0, 1e-4)
 
-    if method == "gemm":
-        return gaussian_intensity_image(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px))
+    basis_l = monomial_basis(jax.lax.stop_gradient(sc_l), exps_l)
+
+    def bundle_spots(sc, c_b, prob, trans_b):
+        """Detector-plane spot centres (pixels) and weights of the Bragg bundle(s) with camera map ``c_b``.
+
+        ``trans_b=None`` returns the weights without the grating transmission.
+        """
+        cam_rays = poly_from_basis(sc, c_b, *basis_l)
+        at_cam, slopes = cam_rays[..., :2], cam_rays[..., 2:]
+        valid = 1.0 / (1.0 + (jnp.sum(slopes**2, axis=-1) / 2.25) ** 4)
+        centres_b = jnp.stack((at_cam[..., 0], -at_cam[..., 1]), axis=-1) / pixel_size_m - offset_px
+        return centres_b, (valid if trans_b is None else prob * trans_b * valid)
+
     splat = partial(fast_gaussian_splat, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=stencil_half)
-    if not skip_dark_bundles:
+    if method == "gemm" or not skip_dark_bundles:
+        centres, w_all = bundle_spots(sc_l, c_cams, b_probs[:, None], trans[None, :])
+        centres, w_all = centres.reshape(-1, 2), w_all.ravel()
+        if method == "gemm":
+            return gaussian_intensity_image(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px))
         return splat(centres, spot_var, w_all)
 
     # Beyond 40 sigma a normal tail is exactly 0.0 in float64 (and so is its density, hence every
     # derivative), so a bundle with all spots further than that from the detector adds nothing.
     # NaNs fail the comparison and non-finite weights are excluded, so such bundles are still splatted.
-    n_bundles = c_cams.shape[0]
-    limit = 0.5 * crop_px + 40.0 * jnp.sqrt(jnp.maximum(spot_var, 1e-12))
+    # The test uses gradient-free copies and the spots of a lit bundle are evaluated again inside the
+    # branch, so no tangents are ever formed for the bundles that are skipped.
+    limit = 0.5 * crop_px + 40.0 * jnp.sqrt(jnp.maximum(jax.lax.stop_gradient(spot_var), 1e-12))
+    centres0, valid0 = bundle_spots(jax.lax.stop_gradient(sc_l), jax.lax.stop_gradient(c_cams), None, None)
+    dark_all = jnp.all((jnp.abs(centres0[..., 0]) > limit) | (jnp.abs(centres0[..., 1]) > limit), axis=1)
+    # the weight is prob * trans * valid; test the factors separately so the transmission is not recomputed per bundle
+    dark_all = dark_all & jnp.all(jnp.isfinite(valid0), axis=1) & jnp.all(jnp.isfinite(jax.lax.stop_gradient(trans)))
 
     def splat_bundle(bundle):
-        centres_b, w_b = bundle
-        dark = jnp.all((jnp.abs(centres_b[:, 0]) > limit) | (jnp.abs(centres_b[:, 1]) > limit))
-        dark = dark & jnp.all(jnp.isfinite(w_b))
-        return jax.lax.cond(
-            dark,
-            lambda: jnp.zeros((crop_px, crop_px), dtype=jnp.float64),
-            lambda: splat(centres_b, spot_var, w_b),
-        )
+        c_b, prob, dark = bundle
 
-    per_bundle = jax.lax.map(splat_bundle, (centres.reshape(n_bundles, -1, 2), w_all.reshape(n_bundles, -1)))
-    return jnp.sum(per_bundle, axis=0)
+        def lit():
+            centres_b, w_b = bundle_spots(sc_l, c_b, prob, trans)
+            return splat(centres_b, spot_var, w_b)
+
+        return jax.lax.cond(dark, lambda: jnp.zeros((crop_px, crop_px), dtype=jnp.float64), lit)
+
+    return jnp.sum(jax.lax.map(splat_bundle, (c_cams, b_probs, dark_all)), axis=0)
 
 
 def spot_sigma_px(m_ap, m_sp, c_cams, du: float, fidx_l, pixel_size_m: float):
