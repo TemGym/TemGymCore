@@ -65,6 +65,9 @@ All notable changes to this project are documented here. The format follows
   52-parameter Jacobian 127 to 119 ms).
 - The Titan benchmark takes both column Jacobians with `tangent_chunks` (upper 119 to 48 ms, lower
   86 to 46 ms at batch 32 on a GH200) and stops if a Jacobian is not finite.
+- The Titan benchmark reports the full 52-parameter image Jacobian of the stencil render as its
+  own stage and does not render tangents whose Stage 1 Jacobian columns are zero for the whole
+  batch (42 of 52 here: 2.18 to 2.00 ms per frame).
 
 ## [0.2.0rc1] - 2026-12-09
 

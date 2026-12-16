@@ -564,6 +564,38 @@ def main():
     rel_diff = np.max(np.abs(rendered_imgs["stencil"] - rendered_imgs["gemm"])) / max(np.max(rendered_imgs["gemm"]), 1.0)
     print(f"Max relative difference |stencil - gemm| / peak: {rel_diff:.3e}")
 
+    # Full 52-parameter image Jacobian with the stencil render, one frame per loop iteration. A parameter
+    # whose column is zero in every Stage 1 Jacobian of the batch (the gain and hysteresis of a lens
+    # that is switched off, for instance) cannot change any image, so its tangent is not rendered.
+    def render_stencil(ma, cs, ms, cc):
+        return render_titan_example_shot(
+            ma, cs, ms, cc, u_all_j, s_all_j, base_w_j, du, exps_j, exps_j, fidx_j,
+            jnp.zeros(2, dtype=jnp.float64), 1e6, 112e-6,
+            crop_px=args.crop_px, method="stencil", **render_kw,
+        )  # fmt: skip
+
+    stage1_jacobians = (jm_ap_b, jc_sp_b, jm_sp_b, jc_cams_b)
+    if args.legacy:
+        live = np.arange(52)
+    else:
+        live = np.flatnonzero(np.any([np.asarray(jnp.any(j != 0, axis=tuple(range(j.ndim - 1)))) for j in stage1_jacobians], axis=0))
+    live_j = jnp.asarray(live)
+
+    def frame_jacobian(frame):
+        ma, jma, cs, jcs, ms, jms, cc, jcc = frame
+        return jax.vmap(
+            lambda k: jax.jvp(render_stencil, (ma, cs, ms, cc), (jma[..., k], jcs[..., k], jms[..., k], jcc[..., k]))[1]
+        )(live_j)
+
+    render_jac_jit = jax.jit(lambda *batch: jax.lax.map(frame_jacobian, batch))
+    _, tc_j, tw_j = _time_fn(
+        render_jac_jit, m_ap_b, jm_ap_b, c_sp_b, jc_sp_b, m_sp_b, jm_sp_b, c_cams_b, jc_cams_b, repeats=3
+    )
+    print(
+        f"[Stage 2 52p Jacobian]      compile={tc_j:6.2f}s | warm={tw_j*1e3:7.2f} ms "
+        f"({tw_j/n_batch*1e3:6.3f} ms/frame) | {len(live)} of 52 tangents rendered"
+    )
+
 
 if __name__ == "__main__":
     main()
