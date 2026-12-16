@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
   1e-12 of its largest coefficient. The work grows with bundles times steps (including an outer
   `vmap` batch), so it suits long integrations of few bundles. Derivatives, the CPU and GPUs
   without that backend are unaffected.
+- `aperture_pupil_and_specimen_map` takes `n_dirs_specimen`, forwarded as `n_dirs` to its
+  source -> specimen map.
 
 ### Changed
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the

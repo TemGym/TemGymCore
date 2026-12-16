@@ -252,6 +252,30 @@ def test_minimum_jet_directions_recover_the_same_map():
         maps(n_dirs=19)
 
 
+def test_minimum_jet_directions_for_the_specimen_map():
+    """``n_dirs_specimen`` at the minimum leaves the source -> aperture -> specimen outputs unchanged."""
+    lz = jnp.array([0.50, 0.62, 0.74, 0.90])
+    lhw = jnp.array([8e-3, 8e-3, 6e-3, 2e-3])
+    lpeak = jnp.array([0.30, 0.09, 0.06, 0.0])
+    dz = jnp.array([0.34, 0.82])
+    dbxy = deflector_fields_T(jnp.array([[0.25, -0.15], [0.1, 0.2]]), jnp.full(2, 1e-4), jnp.zeros(2))
+
+    def outputs(**kwargs):
+        return aperture_pupil_and_specimen_map(
+            0.0, 0.65, 0.90, 30e-6, lz, lhw, lpeak, dz, dbxy, e_steps=SYNTHETIC_E_STEPS, phi0_V=4000.0,
+            voltage_V=200e3, order_upper=3, steps_per_piece=6, **kwargs,
+        )  # fmt: skip
+
+    reference, minimal = outputs(), outputs(n_dirs_specimen=20)
+    for ref, got in zip((reference[0], reference[1], reference[3]), (minimal[0], minimal[1], minimal[3])):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=0, atol=1e-11 * np.max(np.abs(ref)))
+    c_ref, c_min = np.asarray(reference[2]), np.asarray(minimal[2])
+    degree = np.asarray(jet_basis(3)[3]).sum(axis=1)
+    for d in range(4):
+        scale = np.max(np.abs(c_ref[degree == d]))
+        np.testing.assert_allclose(c_min[degree == d] / scale, c_ref[degree == d] / scale, rtol=0, atol=1e-11)
+
+
 @pytest.mark.gpu
 def test_gpu_struct_of_arrays_step_matches_array_of_structs(monkeypatch):
     """On a GPU ``em_multi_ray_map`` carries the ray state as separate arrays; same numbers either way."""

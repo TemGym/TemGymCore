@@ -1048,12 +1048,13 @@ def aperture_pupil_and_specimen_map(
     n_steps_specimen: int | None = None,
     drift_unenergised: bool = False,
     compose_steps: bool = False,
+    n_dirs_specimen: int | None = None,
 ):
     """Expand source -> limiting aperture -> specimen and return ``(log_omega, m_ap, c_sp, m_sp)``.
 
     ``n_steps_aperture`` / ``n_steps_specimen`` and ``drift_unenergised`` are forwarded as ``n_steps`` /
     ``drift_unenergised`` to the source -> aperture and source -> specimen :func:`em_multi_ray_map` calls,
-    ``compose_steps`` to both.
+    ``compose_steps`` to both, and ``n_dirs_specimen`` as ``n_dirs`` to the source -> specimen call.
     """
     ap_scales = jnp.array([source_half_width, source_half_width, 1e-4, 1e-4], dtype=jnp.float64)
     c_ap = em_multi_ray_map(
@@ -1107,6 +1108,7 @@ def aperture_pupil_and_specimen_map(
         n_steps=n_steps_specimen,
         drift_unenergised=drift_unenergised,
         compose_steps=compose_steps,
+        n_dirs=n_dirs_specimen,
     )[0]
     fidx_u = jnp.asarray(first_degree_indices(order_upper))
     m_sp = c_sp[fidx_u].T / sp_scales[None, :]
