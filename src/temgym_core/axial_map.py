@@ -18,6 +18,7 @@ This module provides general, instrument-agnostic building blocks:
 
 from __future__ import annotations
 
+import contextlib
 import math
 from functools import lru_cache
 from itertools import product
@@ -25,6 +26,7 @@ from itertools import product
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.experimental import jet as _jet_module
 from jax.experimental.jet import jet
 
 from .config import require_x64
@@ -275,6 +277,31 @@ def _slope_rate_em_soa(x, y, xp, yp, coeffs):
     return xp_s, yp_s, xpp, ypp
 
 
+def _slope_rate_mag_soa(x, y, xp, yp, coeffs):
+    """:func:`_slope_rate_em_soa` for a uniform potential (``U1..U4 == 0``), magnetic force only.
+
+    With no axial potential gradient every electrostatic term of the full right-hand side is an exact
+    zero, so this returns the same numbers from roughly half the operations. Fewer operations per
+    Runge-Kutta stage mean fewer GPU kernels per step, which is what the integrator loop is bound by.
+    """
+    b0, b1, b2, b3, fx, fy, u0 = [coeffs[i] for i in range(7)]
+    r2_raw = x * x + y * y
+    r2 = r2_raw / (1.0 + (r2_raw / 1e-3) ** 4)
+    s2_raw = xp * xp + yp * yp
+    scale_s = 1.0 / jnp.sqrt(1.0 + (s2_raw / 4.0) ** 4)
+    xp_s, yp_s = xp * scale_s, yp * scale_s
+
+    bz = b0 + b2 * r2
+    rad = b1 + b3 * r2
+    bx, by = fx + x * rad, fy + y * rad
+    ph = u0 * (1.0 + EPS_REL * u0)
+    rho = jnp.sqrt(1.0 + xp_s * xp_s + yp_s * yp_s)
+    cm = ETA_EM * rho / jnp.sqrt(ph)
+    xpp = cm * ((1.0 + xp_s * xp_s) * by - yp_s * bz - xp_s * yp_s * bx)
+    ypp = cm * (-(1.0 + yp_s * yp_s) * bx + xp_s * bz + xp_s * yp_s * by)
+    return xp_s, yp_s, xpp, ypp
+
+
 def _slope_rate_em(state4, coeffs):
     """Array-of-structs form of :func:`_slope_rate_em_soa` (``state4[..., 4]`` in, ``[..., 4]`` out)."""
     return jnp.stack(
@@ -292,14 +319,44 @@ def _dp5_em_step(q, h, stage_coeffs):
     return q + h * sum(b * k for b, k in zip(DP5_B, ks) if b != 0.0)
 
 
-def _dp5_em_step_soa(q, h, stage_coeffs):
+def _sqrt_taylor(primals_in, series_in, **_):
+    """Taylor-mode rule for ``sqrt``: ``y_k = (u_k - sum_{0<j<k} y_j y_{k-j}) / (2 y_0)``.
+
+    ``jax.experimental.jet`` derives ``sqrt`` from ``x ** 0.5``, which costs a ``pow`` and a ``log`` per
+    call. The right-hand side takes several square roots per Runge-Kutta stage, and on a GPU those two
+    calls outweigh the rest of the stage. This recurrence gives the same coefficients from one ``sqrt``,
+    one division and a few products.
+    """
+    (x,), (series,) = primals_in, series_in
+    u = [x, *series]
+    y0 = jax.lax.sqrt(x)
+    half_inv = 0.5 / y0
+    v = [y0]
+    for k in range(1, len(u)):
+        conv = sum(v[j] * v[k - j] for j in range(1, k))
+        v.append((u[k] - conv) * half_inv)
+    return v[0], v[1:]
+
+
+@contextlib.contextmanager
+def _cheap_sqrt_jet_rule():
+    """Use :func:`_sqrt_taylor` for ``sqrt`` while tracing inside the block, then restore JAX's own rule."""
+    previous = _jet_module.jet_rules[jax.lax.sqrt_p]
+    _jet_module.jet_rules[jax.lax.sqrt_p] = _sqrt_taylor
+    try:
+        yield
+    finally:
+        _jet_module.jet_rules[jax.lax.sqrt_p] = previous
+
+
+def _dp5_em_step_soa(q, h, stage_coeffs, rate=_slope_rate_em_soa):
     """One Dormand-Prince step on a 4-tuple of component arrays; same arithmetic as :func:`_dp5_em_step`."""
     ks = []
     for s_idx in range(6):
         qs = list(q)
         for j, a_ij in enumerate(DP5_A[s_idx]):
             qs = [qc + (h * a_ij) * kc for qc, kc in zip(qs, ks[j])]
-        ks.append(_slope_rate_em_soa(*qs, stage_coeffs[s_idx]))
+        ks.append(rate(*qs, stage_coeffs[s_idx]))
     return tuple(q[c] + h * sum(b * k[c] for b, k in zip(DP5_B, ks) if b != 0.0) for c in range(4))
 
 
@@ -621,10 +678,12 @@ def em_multi_ray_map(
     # (B, n_dirs)): XLA then fuses a step into about half as many kernels. On CPU the same layout makes
     # XLA's fusion and simplifier passes blow up at compile time, so the array-of-structs carry is kept.
     soa = jax.default_backend() != "cpu"
+    uniform_potential = not (include_electrostatic and e_steps is not None)
+    rate_soa = _slope_rate_mag_soa if uniform_potential else _slope_rate_em_soa
     dirs_j = jnp.asarray(dirs)
     if soa:
         zeros = jnp.zeros((n_bundles, n_dirs), dtype=jnp.float64)
-        p_init = tuple(y0_arr[:, c] for c in range(4))
+        p_init = tuple(jnp.broadcast_to(y0_arr[:, c, None], (n_bundles, n_dirs)) for c in range(4))
         d_init = tuple(
             tuple(zeros + dirs_j[None, :, c] * scales[c] if k == 0 else zeros for k in range(order))
             for c in range(4)
@@ -638,11 +697,8 @@ def em_multi_ray_map(
         )
         y0 = (y0_arr, d_init)
 
-    def step_fn(carry, xs):
-        p0, d0 = carry
-        z0_s, h, act = xs
-        zs = z0_s + h * DP5_C
-        sc = jax.vmap(
+    def stage_coeffs(z0_s, h, act):
+        return jax.vmap(
             lambda z: axial_em_coeffs(
                 z,
                 lens_z_m,
@@ -659,16 +715,25 @@ def em_multi_ray_map(
                 deflector_length_m=deflector_length_m,
                 deflector_fringe_m=deflector_fringe_m,
             )
-        )(zs)
+        )(z0_s + h * DP5_C)
+
+    # The axial field does not depend on the ray state: evaluate the (n_steps, 6 stages, 11) table for
+    # every step in one batched pass instead of as several small kernels inside each loop iteration.
+    sc_flat = jax.vmap(stage_coeffs)(z0_flat, h_flat, act_flat)
+
+    def step_fn(carry, xs):
+        p0, d0 = carry
+        h, sc = xs
         if soa:
-            p_b = tuple(jnp.broadcast_to(pc[:, None], (n_bundles, n_dirs)) for pc in p0)
+            # The reference ray is carried already broadcast over the jet directions: slicing it back to
+            # (B,) each step costs extra kernels and carry copies, and the loop is bound by kernel count.
             vals, d_outs = jet(
-                lambda x, y, xp, yp: _dp5_em_step_soa((x, y, xp, yp), h, sc),
-                p_b,
+                lambda x, y, xp, yp: _dp5_em_step_soa((x, y, xp, yp), h, sc, rate_soa),
+                p0,
                 tuple(tuple(dc) for dc in d0),
                 factorial_scaled=False,
             )
-            return (tuple(v[:, 0] for v in vals), tuple(tuple(dc) for dc in d_outs)), None
+            return (tuple(vals), tuple(tuple(dc) for dc in d_outs)), None
         p_b = jnp.broadcast_to(p0[:, None, :], (n_bundles, n_dirs, 4)).reshape(n_bundles * n_dirs, 4)
         d_flat = d0.reshape(n_bundles * n_dirs, order, 4)
         vals, d_outs = jet(
@@ -681,9 +746,10 @@ def em_multi_ray_map(
         d_next = jnp.stack(d_outs, axis=1).reshape(n_bundles, n_dirs, order, 4)
         return (p_next, d_next), None
 
-    (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (z0_flat, h_flat, act_flat))
+    with _cheap_sqrt_jet_rule():
+        (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (h_flat, sc_flat))
     if soa:
-        prim_end = jnp.stack(prim_end, axis=-1)
+        prim_end = jnp.stack([pc[:, 0] for pc in prim_end], axis=-1)
         ders_end = jnp.stack([jnp.stack(dc, axis=-1) for dc in ders_end], axis=-1)
     return jnp.concatenate(
         [prim_end[:, None, :]]

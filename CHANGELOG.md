@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the
   integrator loop, which roughly halves the number of kernels per step. Results are unchanged; the
   first call compiles more slowly. On CPU the previous layout is kept.
+- `em_multi_ray_map` evaluates the axial field for all steps once before the integrator loop, takes
+  square roots of Taylor series with a direct recurrence instead of JAX's `pow`/`log` rule, and on a
+  GPU uses a magnetic-only right-hand side on sections without electrostatic steps and carries the
+  reference ray broadcast over the jet directions. Results agree with the previous code to 2e-13;
+  the Titan column stages run 1.5x to 2.1x faster on a GH200.
 - `examples/titan/titan_forward_benchmark.py` uses step budgets, differentiates each column half
   only against the parameters it depends on, and renders frames in a per-frame loop instead of
   `vmap`. `--legacy` restores the previous configuration.
