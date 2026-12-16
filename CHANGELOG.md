@@ -23,7 +23,8 @@ All notable changes to this project are documented here. The format follows
   integrator loop, which roughly halves the number of kernels per step. Results are unchanged; the
   first call compiles more slowly. On CPU the previous layout is kept.
 - `em_multi_ray_map` evaluates the axial field for all steps once before the integrator loop, takes
-  square roots of Taylor series with a direct recurrence instead of JAX's `pow`/`log` rule, and on a
+  square roots of Taylor series with a direct recurrence instead of JAX's `pow`/`log` rule, divides
+  Taylor series with one division instead of one per order, and on a
   GPU uses a magnetic-only right-hand side on sections without electrostatic steps and carries the
   reference ray broadcast over the jet directions. Results agree with the previous code to 2e-13;
   the Titan column stages run 1.5x to 2.1x faster on a GH200.

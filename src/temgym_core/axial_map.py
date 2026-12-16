@@ -270,8 +270,9 @@ def _slope_rate_em_soa(x, y, xp, yp, coeffs):
     gs = 1.0 + 2.0 * EPS_REL * phi
     rho2 = 1.0 + xp_s * xp_s + yp_s * yp_s
     rho = jnp.sqrt(rho2)
-    ce = rho2 / (2.0 * ph) * gs
-    cm = ETA_EM * rho / jnp.sqrt(ph)
+    inv_sqrt_ph = 1.0 / jnp.sqrt(ph)
+    ce = rho2 * (0.5 * inv_sqrt_ph * inv_sqrt_ph) * gs
+    cm = ETA_EM * rho * inv_sqrt_ph
     xpp = ce * (px_e - xp_s * pz_e) + cm * ((1.0 + xp_s * xp_s) * by - yp_s * bz - xp_s * yp_s * bx)
     ypp = ce * (py_e - yp_s * pz_e) + cm * (-(1.0 + yp_s * yp_s) * bx + xp_s * bz + xp_s * yp_s * by)
     return xp_s, yp_s, xpp, ypp
@@ -338,15 +339,34 @@ def _sqrt_taylor(primals_in, series_in, **_):
     return v[0], v[1:]
 
 
+def _div_taylor(primals_in, series_in, **_):
+    """Taylor-mode rule for ``x / y`` with one division: ``v_k = (u_k - sum_{j<k} v_j w_{k-j}) * (1 / w_0)``.
+
+    JAX's rule divides by ``w_0`` once per Taylor order; a double-precision division costs many
+    multiplications on a GPU and the right-hand side divides several times per Runge-Kutta stage.
+    """
+    (x, y), (x_terms, y_terms) = primals_in, series_in
+    u, w = [x, *x_terms], [y, *y_terms]
+    inv_w0 = 1.0 / y
+    v = []
+    for k in range(len(u)):
+        conv = sum(v[j] * w[k - j] for j in range(k))
+        v.append((u[k] - conv) * inv_w0)
+    return v[0], v[1:]
+
+
+_CHEAP_JET_RULES = {jax.lax.sqrt_p: _sqrt_taylor, jax.lax.div_p: _div_taylor}
+
+
 @contextlib.contextmanager
-def _cheap_sqrt_jet_rule():
-    """Use :func:`_sqrt_taylor` for ``sqrt`` while tracing inside the block, then restore JAX's own rule."""
-    previous = _jet_module.jet_rules[jax.lax.sqrt_p]
-    _jet_module.jet_rules[jax.lax.sqrt_p] = _sqrt_taylor
+def _cheap_jet_rules():
+    """Use the cheaper ``sqrt`` and division rules while tracing inside the block, then restore JAX's own."""
+    previous = {prim: _jet_module.jet_rules[prim] for prim in _CHEAP_JET_RULES}
+    _jet_module.jet_rules.update(_CHEAP_JET_RULES)
     try:
         yield
     finally:
-        _jet_module.jet_rules[jax.lax.sqrt_p] = previous
+        _jet_module.jet_rules.update(previous)
 
 
 def _dp5_em_step_soa(q, h, stage_coeffs, rate=_slope_rate_em_soa):
@@ -755,7 +775,7 @@ def em_multi_ray_map(
         d_next = jnp.stack(d_outs, axis=1).reshape(n_bundles, n_dirs, order, 4)
         return (p_next, d_next), None
 
-    with _cheap_sqrt_jet_rule():
+    with _cheap_jet_rules():
         (prim_end, ders_end), _ = jax.lax.scan(step_fn, y0, (h_flat, sc_flat))
     if soa:
         prim_end = jnp.stack([pc[:, 0] for pc in prim_end], axis=-1)
