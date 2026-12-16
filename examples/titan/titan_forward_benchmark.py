@@ -28,6 +28,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import math
 import time
 from functools import partial
 
@@ -214,10 +215,16 @@ def render_titan_example_shot(
     *,
     crop_px: int = 64,
     method: str = "stencil",
+    stencil_half: int = 4,
+    skip_dark_bundles: bool = False,
 ) -> jnp.ndarray:
-    """Example Titan CrossGrating + 5-spot Au {200} composition built on temgym_core.axial_map."""
-    import math
+    """Example Titan CrossGrating + 5-spot Au {200} composition built on temgym_core.axial_map.
 
+    ``stencil_half`` is the half-width in pixels of the splat window (see :func:`stencil_half_for`).
+    ``skip_dark_bundles`` splats each Bragg bundle separately and skips, with a real branch, every
+    bundle whose spots all lie so far off the detector that their contribution is exactly ``0.0``.
+    The branch only saves work outside ``vmap`` over frames (``lax.map`` or a single frame).
+    """
     source_sigma_m = 15e-9 / 2.3548
     inv_mab = safe_inv_2x2(m_ap[:2, 2:])
     s_m = s_all * source_sigma_m
@@ -250,7 +257,45 @@ def render_titan_example_shot(
 
     if method == "gemm":
         return gaussian_intensity_image(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px))
-    return fast_gaussian_splat(centres, spot_var, w_all, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=4)
+    splat = partial(fast_gaussian_splat, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=stencil_half)
+    if not skip_dark_bundles:
+        return splat(centres, spot_var, w_all)
+
+    # Beyond 40 sigma a normal tail is exactly 0.0 in float64 (and so is its density, hence every
+    # derivative), so a bundle with all spots further than that from the detector adds nothing.
+    # NaNs fail the comparison and non-finite weights are excluded, so such bundles are still splatted.
+    n_bundles = c_cams.shape[0]
+    limit = 0.5 * crop_px + 40.0 * jnp.sqrt(jnp.maximum(spot_var, 1e-12))
+
+    def splat_bundle(bundle):
+        centres_b, w_b = bundle
+        dark = jnp.all((jnp.abs(centres_b[:, 0]) > limit) | (jnp.abs(centres_b[:, 1]) > limit))
+        dark = dark & jnp.all(jnp.isfinite(w_b))
+        return jax.lax.cond(
+            dark,
+            lambda: jnp.zeros((crop_px, crop_px), dtype=jnp.float64),
+            lambda: splat(centres_b, spot_var, w_b),
+        )
+
+    per_bundle = jax.lax.map(splat_bundle, (centres.reshape(n_bundles, -1, 2), w_all.reshape(n_bundles, -1)))
+    return jnp.sum(per_bundle, axis=0)
+
+
+def spot_sigma_px(m_ap, m_sp, c_cams, du: float, fidx_l, pixel_size_m: float):
+    """Detector-plane spot sigma in pixels used by :func:`render_titan_example_shot` for one setting."""
+    inv_mab = safe_inv_2x2(m_ap[:2, 2:])
+    j_u_spec = m_sp @ jnp.vstack([jnp.zeros((2, 2), dtype=jnp.float64), C2_APERTURE_RADIUS_M * inv_mab])
+    m_cam0 = c_cams[0, fidx_l, :2].T / jnp.array([25e-6, 25e-6, 3e-3, 3e-3])[None, :]
+    return jnp.sqrt(jnp.maximum(jnp.sum(((m_cam0 @ (j_u_spec * du)) / pixel_size_m) ** 2) / 24.0, 1e-4))
+
+
+def stencil_half_for(sigma_px_max: float, *, n_sigma: float = 8.5, largest: int = 4) -> int:
+    """Smallest splat half-width (pixels) whose window keeps every spot centre ``n_sigma`` from its edge.
+
+    A spot centre is at least ``stencil_half`` pixels from the window edge, so the mass left outside
+    is below ``erfc(8.5 / sqrt(2)) ~ 2e-17`` of the spot. Capped at the previous fixed half-width of 4.
+    """
+    return int(min(largest, max(1, math.ceil(n_sigma * float(sigma_px_max)))))
 
 
 def make_stage1_functions(u52, *, upper_kw=None, lower_kw=None, upper_active=ALL_PARAMS, lower_active=ALL_PARAMS):
@@ -389,13 +434,22 @@ def main():
     fidx_j = jnp.asarray(first_degree_indices(3))
     print(f"\nStage 2 Quadrature: {len(u_all)} specimen beamlets -> {5 * len(u_all)} Bragg spots -> {args.crop_px}x{args.crop_px} px")
 
+    if args.legacy:
+        render_kw = {}
+    else:
+        sigma_px = jax.vmap(lambda ma, ms, cc: spot_sigma_px(ma, ms, cc, du, fidx_j, 112e-6))(m_ap_b, m_sp_b, c_cams_b)
+        sigma_max = float(jnp.max(sigma_px))
+        render_kw = dict(stencil_half=stencil_half_for(sigma_max), skip_dark_bundles=True)
+        k = 2 * render_kw["stencil_half"] + 1
+        print(f"Largest spot sigma {sigma_max:.3f} px -> {k}x{k} stencil; off-detector Bragg bundles are skipped")
+
     rendered_imgs = {}
     for method in ("stencil", "gemm"):
         def render_one(ma, cs, ms, cc, _m=method):
             return render_titan_example_shot(
                 ma, cs, ms, cc, u_all_j, s_all_j, base_w_j, du, exps_j, exps_j, fidx_j,
                 jnp.zeros(2, dtype=jnp.float64), 1e6, 112e-6,
-                crop_px=args.crop_px, method=_m,
+                crop_px=args.crop_px, method=_m, **render_kw,
             )
 
         if args.legacy:

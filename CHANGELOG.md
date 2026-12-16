@@ -26,6 +26,10 @@ All notable changes to this project are documented here. The format follows
 - `examples/titan/titan_forward_benchmark.py` uses step budgets, differentiates each column half
   only against the parameters it depends on, and renders frames in a per-frame loop instead of
   `vmap`. `--legacy` restores the previous configuration.
+- `render_titan_example_shot` in that benchmark takes `stencil_half` and `skip_dark_bundles`; the
+  benchmark picks the splat window from the largest spot width (5x5 instead of 9x9 here) and skips
+  Bragg bundles that lie entirely off the detector. Images and Jacobians agree with the previous
+  render to 1e-14; the render runs 2.6x faster.
 
 ## [0.2.0rc1] - 2026-12-09
 
