@@ -77,6 +77,9 @@ All notable changes to this project are documented here. The format follows
   named bundle without the test and its branch (`lit_bundle`). The Titan benchmark's render Jacobian
   uses the flags of the forward render to do so for frames with at most one lit bundle
   (58.1 to 54.7 ms at batch 32; the forward render goes from 9.00 to 9.10 ms).
+- The Titan benchmark's column Jacobians first try the smallest `tangent_chunks` reservation that
+  fits its settings and fall back to the roomier one if the result is not finite (upper 47.6 to
+  43.9 ms, lower 45.6 to 39.7 ms at batch 32, no fallback needed).
 
 ## [0.2.0rc1] - 2026-12-09
 

@@ -450,6 +450,23 @@ def make_stage1_functions(u52, *, upper_kw=None, lower_kw=None, upper_active=ALL
     return upper_batch, upper_jac_batch, lower_batch, lower_jac_batch
 
 
+def with_fallback(tight, roomy, used):
+    """``tight(*args)`` if every value it returns is finite, else ``roomy(*args)``; ``used`` counts both.
+
+    A ray-map Jacobian from ``tangent_chunks`` is NaN wherever a chunk has more active tangents than
+    were reserved, so the smallest reservation can be tried first and the result is never wrong.
+    """
+    all_finite = jax.jit(lambda out: jnp.all(jnp.stack([jnp.all(jnp.isfinite(a)) for a in jax.tree.leaves(out)])))
+
+    def fn(*args):
+        out = tight(*args)
+        ok = bool(all_finite(out))
+        used["tight" if ok else "roomy"] += 1
+        return out if ok else roomy(*args)
+
+    return fn
+
+
 def _time_fn(fn, *args, repeats: int = 5):
     t0 = time.perf_counter()
     out = jax.block_until_ready(fn(*args))
@@ -500,7 +517,8 @@ def main():
         # Jacobians: steps in chunks side by side, each carrying only the parameters that act on it
         # (tangent_chunks = chunks, active tangents per chunk). The upper column is bound by its chain of
         # steps and wants many chunks; the lower one by the amount of tangent arithmetic and wants few.
-        # One more active tangent than these settings need; too few would give NaN, checked below.
+        # Too few active tangents give NaN. These reservations have one more than the benchmark settings
+        # need; the Jacobians first try the smallest that fits them (below) and fall back to these.
         upper_kw = dict(
             n_steps_aperture=n_ap,
             n_steps_specimen=n_sp,
@@ -519,6 +537,19 @@ def main():
     upper_batch, upper_jac_batch, lower_batch, lower_jac_batch = make_stage1_functions(
         u52, upper_kw=upper_kw, lower_kw=lower_kw, upper_active=upper_active, lower_active=lower_active
     )
+    fallbacks = dict(upper=dict(tight=0, roomy=0), lower=dict(tight=0, roomy=0))
+    if not args.legacy:
+        # No spare tangent: more chunks for the upper column, and the lower column stays below the
+        # array size at which its tangent arithmetic becomes much slower on this GPU.
+        _, upper_jac_tight, _, lower_jac_tight = make_stage1_functions(
+            u52,
+            upper_kw={**upper_kw, "tangent_chunks": (24, 13)},
+            lower_kw={**lower_kw, "tangent_chunks": (5, 12)},
+            upper_active=upper_active,
+            lower_active=lower_active,
+        )
+        upper_jac_batch = with_fallback(upper_jac_tight, upper_jac_batch, fallbacks["upper"])
+        lower_jac_batch = with_fallback(lower_jac_tight, lower_jac_batch, fallbacks["lower"])
 
     (_, m_ap_b, c_sp_b, m_sp_b), tc_uf, tw_uf = _time_fn(upper_batch, u52, excs_j, defls_j, signs_j)
     print(
@@ -529,7 +560,7 @@ def main():
     (_, jm_ap_b, jc_sp_b, jm_sp_b), tc_uj, tw_uj = _time_fn(upper_jac_batch, excs_j, defls_j, signs_j, repeats=3)
     print(
         f"[Stage 1A Upper 52p Jacfwd] compile={tc_uj:6.2f}s | warm={tw_uj*1e3:7.2f} ms "
-        f"({tw_uj/n_batch*1e3:6.3f} ms/setting)"
+        f"({tw_uj/n_batch*1e3:6.3f} ms/setting)" + (f" | fallback calls: {fallbacks['upper']['roomy']}" if not args.legacy else "")
     )
     if not all(bool(jnp.all(jnp.isfinite(a))) for a in (jm_ap_b, jc_sp_b, jm_sp_b)):
         raise SystemExit("upper-column Jacobian is not finite: raise n_active in upper_kw['tangent_chunks']")
@@ -546,7 +577,7 @@ def main():
     )
     print(
         f"[Stage 1B Lower 52p Jacfwd] compile={tc_lj:6.2f}s | warm={tw_lj*1e3:7.2f} ms "
-        f"({tw_lj/n_batch*1e3:6.3f} ms/setting)"
+        f"({tw_lj/n_batch*1e3:6.3f} ms/setting)" + (f" | fallback calls: {fallbacks['lower']['roomy']}" if not args.legacy else "")
     )
     if not bool(jnp.all(jnp.isfinite(jc_cams_b))):
         raise SystemExit("lower-column Jacobian is not finite: raise n_active in lower_kw['tangent_chunks']")
