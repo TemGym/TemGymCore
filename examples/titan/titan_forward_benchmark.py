@@ -289,6 +289,8 @@ def render_titan_example_shot(
     method: str = "stencil",
     stencil_half: int = 4,
     skip_dark_bundles: bool = False,
+    return_lit: bool = False,
+    lit_bundle=None,
 ) -> jnp.ndarray:
     """Example Titan CrossGrating + 5-spot Au {200} composition built on temgym_core.axial_map.
 
@@ -296,6 +298,9 @@ def render_titan_example_shot(
     ``skip_dark_bundles`` splats each Bragg bundle separately and skips, with a real branch, every
     bundle whose spots all lie so far off the detector that their contribution is exactly ``0.0``.
     The branch only saves work outside ``vmap`` over frames (``lax.map`` or a single frame).
+    With ``return_lit`` the result is ``(image, lit)``, ``lit`` flagging the bundles that were not skipped.
+    ``lit_bundle`` names the only bundle to splat, for a frame whose ``lit`` flags are already known
+    to hold at most that one: no test and no branch, so nothing is read back from the device.
     """
     source_sigma_m = 15e-9 / 2.3548
     inv_mab = safe_inv_2x2(m_ap[:2, 2:])
@@ -339,6 +344,9 @@ def render_titan_example_shot(
         return centres_b, (valid if trans_b is None else prob * trans_b * valid)
 
     splat = partial(fast_gaussian_splat, dose=dose, shape_yx=(crop_px, crop_px), stencil_half=stencil_half)
+    if lit_bundle is not None:
+        centres_b, w_b = bundle_spots(sc_l, c_cams[lit_bundle], b_probs[lit_bundle], trans)
+        return splat(centres_b, spot_var, w_b)
     if method == "gemm" or not skip_dark_bundles:
         centres, w_all = bundle_spots(sc_l, c_cams, b_probs[:, None], trans[None, :])
         centres, w_all = centres.reshape(-1, 2), w_all.ravel()
@@ -376,7 +384,8 @@ def render_titan_example_shot(
         centres_b, w_b = bundle_spots(sc_l, c_cams[first], b_probs[first] * ~dark_all[first], trans)
         return splat(centres_b, spot_var, w_b)
 
-    return jax.lax.cond(jnp.sum(~dark_all) <= 1, at_most_one_lit, several_lit)
+    image = jax.lax.cond(jnp.sum(~dark_all) <= 1, at_most_one_lit, several_lit)
+    return (image, ~dark_all) if return_lit else image
 
 
 def spot_sigma_px(m_ap, m_sp, c_cams, du: float, fidx_l, pixel_size_m: float):
@@ -561,11 +570,11 @@ def main():
 
     rendered_imgs = {}
     for method in ("stencil", "gemm"):
-        def render_one(ma, cs, ms, cc, _m=method):
+        def render_one(ma, cs, ms, cc, _m=method, **kw):
             return render_titan_example_shot(
                 ma, cs, ms, cc, u_all_j, s_all_j, base_w_j, du, exps_j, exps_j, fidx_j,
                 jnp.zeros(2, dtype=jnp.float64), 1e6, 112e-6,
-                crop_px=args.crop_px, method=_m, **render_kw,
+                crop_px=args.crop_px, method=_m, **render_kw, **kw,
             )
 
         if args.legacy:
@@ -573,7 +582,11 @@ def main():
         else:
             # One frame per loop iteration: XLA's code for a single frame is ~2.5x faster per frame
             # than the vmap-batched render (measured on a GH200), and the frames are independent.
-            render_batch_jit = jax.jit(lambda *batch: jax.lax.map(lambda frame: render_one(*frame), batch))
+            # The stencil render also reports which Bragg bundles it found lit, for the Jacobian stage.
+            with_lit = dict(return_lit=True) if method == "stencil" else {}
+            render_batch_jit = jax.jit(
+                lambda *batch, _kw=with_lit: jax.lax.map(lambda frame: render_one(*frame, **_kw), batch)
+            )
         render_jvp18_jit = jax.jit(
             lambda ma, jma, cs, jcs, ms, jms, cc, jcc: jax.vmap(
                 lambda k: jax.jvp(
@@ -590,6 +603,8 @@ def main():
             m_ap_b[0], jm_ap_b[0], c_sp_b[0], jc_sp_b[0], m_sp_b[0], jm_sp_b[0], c_cams_b[0], jc_cams_b[0],
             repeats=10,
         )
+        if method == "stencil" and not args.legacy:
+            imgs, lit_b = imgs
         rendered_imgs[method] = np.asarray(imgs)
         print(
             f"[Stage 2 {method:7s}]           compile={tc_r:6.2f}s | warm={tw_r*1e3:7.2f} ms "
@@ -602,11 +617,11 @@ def main():
     # Full 52-parameter image Jacobian with the stencil render, one frame per loop iteration. A parameter
     # whose column is zero in every Stage 1 Jacobian of the batch (the gain and hysteresis of a lens
     # that is switched off, for instance) cannot change any image, so its tangent is not rendered.
-    def render_stencil(ma, cs, ms, cc):
+    def render_stencil(ma, cs, ms, cc, **kw):
         return render_titan_example_shot(
             ma, cs, ms, cc, u_all_j, s_all_j, base_w_j, du, exps_j, exps_j, fidx_j,
             jnp.zeros(2, dtype=jnp.float64), 1e6, 112e-6,
-            crop_px=args.crop_px, method="stencil", **render_kw,
+            crop_px=args.crop_px, method="stencil", **render_kw, **kw,
         )  # fmt: skip
 
     stage1_jacobians = (jm_ap_b, jc_sp_b, jm_sp_b, jc_cams_b)
@@ -616,13 +631,38 @@ def main():
         live = np.flatnonzero(np.any([np.asarray(jnp.any(j != 0, axis=tuple(range(j.ndim - 1)))) for j in stage1_jacobians], axis=0))
     live_j = jnp.asarray(live)
 
-    def frame_jacobian(frame):
+    def frame_jacobian(frame, **kw):
         ma, jma, cs, jcs, ms, jms, cc, jcc = frame
         return jax.vmap(
-            lambda k: jax.jvp(render_stencil, (ma, cs, ms, cc), (jma[..., k], jcs[..., k], jms[..., k], jcc[..., k]))[1]
+            lambda k: jax.jvp(
+                partial(render_stencil, **kw), (ma, cs, ms, cc), (jma[..., k], jcs[..., k], jms[..., k], jcc[..., k])
+            )[1]
         )(live_j)
 
-    render_jac_jit = jax.jit(lambda *batch: jax.lax.map(frame_jacobian, batch))
+    if args.legacy:
+        render_jac_jit = jax.jit(lambda *batch: jax.lax.map(frame_jacobian, batch))
+    else:
+        # The forward render reported the lit Bragg bundles of every frame. A frame with at most one is
+        # rendered for that bundle alone, without the test and its branch, whose condition would be read
+        # back from the device once per frame. The split is fixed here, on the host, once per batch.
+        n_lit = np.sum(np.asarray(lit_b), axis=1)
+        single, several = np.flatnonzero(n_lit <= 1), np.flatnonzero(n_lit > 1)
+        first_lit = np.argmax(np.asarray(lit_b), axis=1)[single]
+        print(f"Lit Bragg bundles per frame: at most one in {len(single)} frames, several in {len(several)}")
+
+        def render_jac(*batch):
+            out = jnp.zeros((n_batch, len(live), args.crop_px, args.crop_px), dtype=jnp.float64)
+            if len(single):
+                rows = jax.lax.map(
+                    lambda item: frame_jacobian(item[1:], lit_bundle=item[0]),
+                    (jnp.asarray(first_lit), *(a[single] for a in batch)),
+                )
+                out = out.at[single].set(rows)
+            if len(several):
+                out = out.at[several].set(jax.lax.map(frame_jacobian, tuple(a[several] for a in batch)))
+            return out
+
+        render_jac_jit = jax.jit(render_jac)
     _, tc_j, tw_j = _time_fn(
         render_jac_jit, m_ap_b, jm_ap_b, c_sp_b, jc_sp_b, m_sp_b, jm_sp_b, c_cams_b, jc_cams_b, repeats=3
     )

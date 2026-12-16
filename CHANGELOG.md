@@ -73,6 +73,10 @@ All notable changes to this project are documented here. The format follows
 - The Titan benchmark evaluates the grating transmission through a contracted tangent rule: its
   derivatives are formed once per frame instead of once per tangent (52-parameter render Jacobian
   63.0 to 58.2 ms at batch 32).
+- `render_titan_example_shot` can report the lit Bragg bundles (`return_lit`) and render a single
+  named bundle without the test and its branch (`lit_bundle`). The Titan benchmark's render Jacobian
+  uses the flags of the forward render to do so for frames with at most one lit bundle
+  (58.1 to 54.7 ms at batch 32; the forward render goes from 9.00 to 9.10 ms).
 
 ## [0.2.0rc1] - 2026-12-09
 
