@@ -17,6 +17,13 @@ All notable changes to this project are documented here. The format follows
   directions the map is recovered from. The default oversamples (28 at third order); the minimum of
   20 gives the same map up to rounding at proportionally lower cost. The Titan benchmark uses 20 for
   the lower column.
+- `em_multi_ray_map`, `tilted_bundle_ray_maps` and `aperture_pupil_and_specimen_map` take
+  `compose_steps`. With it, values on a GPU with a working Pallas (Triton) backend are built by
+  integrating only the chief rays step by step, expanding the Taylor map of every step at once and
+  composing the step maps with a tree of matrix products. The map agrees with the default to about
+  1e-12 of its largest coefficient. The work grows with bundles times steps (including an outer
+  `vmap` batch), so it suits long integrations of few bundles. Derivatives, the CPU and GPUs
+  without that backend are unaffected.
 
 ### Changed
 - `em_multi_ray_map` on a GPU keeps the ray state as separate component arrays inside the

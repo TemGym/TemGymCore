@@ -290,6 +290,65 @@ def test_gpu_one_kernel_integration_matches_the_loop(monkeypatch):
     np.testing.assert_allclose(j_kernel, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
 
 
+def test_carleman_matrices_compose_polynomial_maps():
+    """The product of two truncated Carleman matrices is the matrix of the composed map."""
+    from temgym_core.axial_map import _carleman_matrix, _carleman_tables
+
+    order = 3
+    exps_tuple = jet_basis(order=order)[2]
+    mono, _, _, _, _, unit = _carleman_tables(exps_tuple)
+    rng = np.random.default_rng(3)
+    f_coeffs, g_coeffs = (jnp.asarray(rng.normal(size=(mono.shape[0], 4))) for _ in range(2))
+
+    def evaluate(coeffs, u):
+        # Products rather than powers: the derivative of ``u ** 0`` at zero is not a number.
+        terms = [math.prod([u[i] for i in range(4) for _ in range(int(e[i]))]) for e in mono]
+        return jnp.stack(terms) @ coeffs
+
+    product = _carleman_matrix(g_coeffs, exps_tuple) @ _carleman_matrix(f_coeffs, exps_tuple)
+    composed = np.asarray(product)[list(unit), :].T  # (monomials, 4)
+
+    # Reference: Taylor coefficients of g(f(u)) at u = 0 from nested forward-mode derivatives.
+    derivs = [lambda u: evaluate(g_coeffs, evaluate(f_coeffs, u))]
+    for _ in range(order):
+        derivs.append(jax.jacfwd(derivs[-1]))
+    tensors = [np.asarray(d(jnp.zeros(4))) for d in derivs]
+    for m, e in enumerate(mono):
+        variables = [i for i in range(4) for _ in range(int(e[i]))]
+        expected = tensors[len(variables)][(slice(None), *variables)] / np.prod([math.factorial(int(k)) for k in e])
+        np.testing.assert_allclose(composed[m], expected, rtol=1e-12, atol=1e-12)
+
+
+def test_compose_steps_is_accepted_everywhere():
+    """Without the Pallas GPU backend ``compose_steps`` falls back to the loop: identical numbers."""
+    theta0 = jnp.array([0.2, -0.25])
+    reference, _ = _upper_column_outputs()
+    composed, _ = _upper_column_outputs(compose_steps=True)
+    np.testing.assert_allclose(
+        np.asarray(jax.jit(composed)(theta0)), np.asarray(jax.jit(reference)(theta0)), rtol=1e-9, atol=1e-18
+    )
+
+
+@pytest.mark.gpu
+def test_gpu_composed_step_maps_match_the_loop(monkeypatch):
+    """Composing per-step maps (chief-ray kernel + matrix-product tree) gives the map of the step loop."""
+    import temgym_core.axial_map as axial_map
+
+    if not axial_map.gpu_kernel_available():
+        pytest.skip("requires a verified Pallas GPU backend (JAX_PLATFORMS=cuda)")
+    theta0 = jnp.array([0.2, -0.25])
+
+    def values_and_jacobian(**kwargs):
+        outputs, _ = _upper_column_outputs(**kwargs)
+        return np.asarray(jax.jit(outputs)(theta0)), np.asarray(jax.jit(jax.jacfwd(outputs))(theta0))
+
+    v_composed, j_composed = values_and_jacobian(compose_steps=True)
+    monkeypatch.setattr(axial_map, "gpu_kernel_available", lambda: False)  # selects the loop
+    v_loop, j_loop = values_and_jacobian()
+    np.testing.assert_allclose(v_composed, v_loop, rtol=1e-9, atol=1e-11 * np.max(np.abs(v_loop)))
+    np.testing.assert_allclose(j_composed, j_loop, rtol=1e-7, atol=1e-9 * np.max(np.abs(j_loop)))
+
+
 def test_fast_gaussian_splat_matches_gaussian_intensity_image():
     """Local stencil splat matches dense gaussian_intensity_image forward and in jax.grad."""
     rng = np.random.default_rng(42)
